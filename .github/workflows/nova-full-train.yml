@@ -54,12 +54,16 @@ jobs:
       - name: Download public no-login Lite training corpus
         run: |
           set -euo pipefail
-          mkdir -p training/data
+          mkdir -p training/data "$RUNNER_TEMP/wikitext"
           curl --fail --location --retry 4 --retry-all-errors --connect-timeout 20 --max-time 180 \
-            https://raw.githubusercontent.com/salesforce/wikitext/master/wikitext-2/wiki.train.tokens \
-            -o training/data/wikitext-2-train.txt
+            https://s3.amazonaws.com/research.metamind.io/wikitext/wikitext-2-raw-v1.zip \
+            -o "$RUNNER_TEMP/wikitext/wikitext-2-raw-v1.zip"
+          unzip -q "$RUNNER_TEMP/wikitext/wikitext-2-raw-v1.zip" -d "$RUNNER_TEMP/wikitext"
+          cp "$RUNNER_TEMP"/wikitext/wikitext-2-raw/wiki.train.raw training/data/wikitext-2-train.txt
           test "$(wc -c < training/data/wikitext-2-train.txt)" -ge 2048
-          echo "Downloaded public WikiText-2 training text ($(wc -c < training/data/wikitext-2-train.txt) bytes)."
+          echo "Downloaded public WikiText-2 raw training text ($(wc -c < training/data/wikitext-2-train.txt) bytes)."
+          echo "Dataset: WikiText-2 raw, derived from Wikipedia. License: CC BY-SA / GFDL. Authors: Stephen Merity, Caiming Xiong, James Bradbury, Richard Socher (2016)." > training/data/DATASET_ATTRIBUTION.txt
+          echo "Source: https://blog.einstein.ai/the-wikitext-long-term-dependency-language-modeling-dataset/" >> training/data/DATASET_ATTRIBUTION.txt
       - name: Restore Lite checkpoint
         if: inputs.resume_run_id != ''
         uses: actions/download-artifact@v4
