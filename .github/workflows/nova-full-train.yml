@@ -80,8 +80,6 @@ jobs:
     name: NOVA-Thinking-1 · long reasoning fine-tuning
     runs-on: [self-hosted, linux, x64, gpu]
     timeout-minutes: 360
-    env:
-      HF_TOKEN: ${{ secrets.HF_TOKEN }}
     steps:
       - name: Download source snapshot
         run: |
@@ -126,8 +124,6 @@ jobs:
     name: NOVA-Pro-1 · extended general model fine-tuning
     runs-on: [self-hosted, linux, x64, gpu]
     timeout-minutes: 360
-    env:
-      HF_TOKEN: ${{ secrets.HF_TOKEN }}
     steps:
       - name: Download source snapshot
         run: |
@@ -172,8 +168,6 @@ jobs:
     name: NOVA-Image-1-Lite-1B · image LoRA training
     runs-on: [self-hosted, linux, x64, gpu]
     timeout-minutes: 360
-    env:
-      HF_TOKEN: ${{ secrets.HF_TOKEN }}
     steps:
       - name: Download source snapshot
         run: |
