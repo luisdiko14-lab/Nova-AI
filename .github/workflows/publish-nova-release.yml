@@ -1,0 +1,150 @@
+name: Publish NOVA Model Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      lite_artifact_url:
+        description: "Optional NOVA-Lite Actions artifact URL"
+        type: string
+        required: false
+        default: ""
+      pro_artifact_url:
+        description: "Optional NOVA-Pro Actions artifact URL"
+        type: string
+        required: false
+        default: ""
+      thinking_artifact_url:
+        description: "Optional NOVA-Thinking Actions artifact URL"
+        type: string
+        required: false
+        default: ""
+      image_artifact_url:
+        description: "Optional NOVA-Image Actions artifact URL"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: nova-model-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Package selected models and publish GitHub Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Prepare tools
+        run: |
+          set -euo pipefail
+          command -v gh
+          command -v zip
+          mkdir -p release-work/assets
+
+      - name: Download and package selected model artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LITE_URL: ${{ inputs.lite_artifact_url }}
+          PRO_URL: ${{ inputs.pro_artifact_url }}
+          THINKING_URL: ${{ inputs.thinking_artifact_url }}
+          IMAGE_URL: ${{ inputs.image_artifact_url }}
+        run: |
+          set -euo pipefail
+
+          selected=0
+
+          package_model() {
+            local model="$1"
+            local url="$2"
+            local artifact_id
+            local metadata
+            local expired
+            local artifact_name
+            local workdir="release-work/$model"
+
+            [[ -z "$url" ]] && return 0
+
+            # Accept only an artifact URL belonging to this repository.
+            if [[ ! "$url" =~ ^https://github\.com/${GITHUB_REPOSITORY}/actions/runs/[0-9]+/artifacts/([0-9]+)/?$ ]]; then
+              echo "::error::Invalid $model artifact URL. Paste the full Actions artifact URL from this repository."
+              return 1
+            fi
+            artifact_id="${BASH_REMATCH[1]}"
+
+            metadata="$(gh api -H 'Accept: application/vnd.github+json' "/repos/${GITHUB_REPOSITORY}/actions/artifacts/$artifact_id")"
+            expired="$(jq -r '.expired' <<< "$metadata")"
+            artifact_name="$(jq -r '.name' <<< "$metadata")"
+            if [[ "$expired" == "true" ]]; then
+              echo "::error::$model artifact $artifact_id has expired. Run training again and use its fresh artifact URL."
+              return 1
+            fi
+
+            echo "Downloading $model from artifact $artifact_id ($artifact_name)"
+            mkdir -p "$workdir/extracted"
+            gh api -H 'Accept: application/vnd.github+json' "/repos/${GITHUB_REPOSITORY}/actions/artifacts/$artifact_id/zip" > "$workdir/source-artifact.zip"
+            test -s "$workdir/source-artifact.zip"
+
+            # Reject unsafe archive paths before extraction.
+            python - "$workdir/source-artifact.zip" "$workdir/extracted" <<'PY'
+          import pathlib, sys, zipfile
+          archive, destination = map(pathlib.Path, sys.argv[1:])
+          root = destination.resolve()
+          with zipfile.ZipFile(archive) as zf:
+              for item in zf.infolist():
+                  target = (destination / item.filename).resolve()
+                  if target != root and root not in target.parents:
+                      raise SystemExit(f"Unsafe path in artifact archive: {item.filename}")
+              zf.extractall(destination)
+          PY
+
+            # Keep the model's files at the ZIP root, without nesting the
+            # original Actions artifact ZIP inside the public release asset.
+            rm "$workdir/source-artifact.zip"
+            cat > "$workdir/extracted/RELEASE-INFO.txt" <<EOF
+          NOVA $model model artifact
+          Source artifact: $artifact_name
+          Source artifact ID: $artifact_id
+          Repository: $GITHUB_REPOSITORY
+          Workflow run: $GITHUB_RUN_ID
+          Packaged: $(date -u +'%Y-%m-%d %H:%M:%S UTC')
+
+          This package contains the files supplied by the selected GitHub Actions artifact.
+          EOF
+            (cd "$workdir/extracted" && zip -qr "$GITHUB_WORKSPACE/release-work/assets/nova-$model.zip" .)
+            selected=$((selected + 1))
+            echo "Packaged release-work/assets/nova-$model.zip"
+          }
+
+          package_model "lite" "$LITE_URL"
+          package_model "pro" "$PRO_URL"
+          package_model "thinking" "$THINKING_URL"
+          package_model "image" "$IMAGE_URL"
+
+          if [[ "$selected" -eq 0 ]]; then
+            echo "::error::No artifact URLs were supplied. Enter at least one model artifact URL."
+            exit 1
+          fi
+
+          printf 'Packaged %s selected model(s).\n' "$selected"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="nova-models-${GITHUB_RUN_ID}"
+          NOTES="Automated NOVA model packages. Only the models whose artifact URLs were supplied to this workflow were included.
+
+          Source repository: https://github.com/${GITHUB_REPOSITORY}
+          Publishing workflow run: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
+
+          Each ZIP contains the files from its selected Actions artifact plus RELEASE-INFO.txt."
+          gh release create "$TAG" release-work/assets/*.zip \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "NOVA Model Packages ${GITHUB_RUN_NUMBER}" \
+            --notes "$NOTES"
+          echo "Release published: https://github.com/${GITHUB_REPOSITORY}/releases/tag/$TAG"
