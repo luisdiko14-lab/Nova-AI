@@ -94,11 +94,11 @@ jobs:
           fi
           TUNNEL_URL=""
           for attempt in $(seq 1 10); do
-            ATTEMPT_LOG="cloudflared-attempt-${attempt}.log"
+            ATTEMPT_LOG="$GITHUB_WORKSPACE/cloudflared-attempt-${attempt}.log"
             echo "Cloudflare Quick Tunnel attempt ${attempt}/10"
             cloudflared tunnel --url http://127.0.0.1:8000 --no-autoupdate --loglevel info > "$ATTEMPT_LOG" 2>&1 &
             TUNNEL_PID=$!
-            echo "$TUNNEL_PID" > cloudflared.pid
+            echo "$TUNNEL_PID" > "$GITHUB_WORKSPACE/cloudflared.pid"
             for check in $(seq 1 20); do
               TUNNEL_URL="$(grep -Eo 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' "$ATTEMPT_LOG" | head -n 1 || true)"
               if [[ -n "$TUNNEL_URL" ]]; then break; fi
@@ -106,7 +106,7 @@ jobs:
               sleep 1
             done
             if [[ -n "$TUNNEL_URL" ]] && kill -0 "$TUNNEL_PID" 2>/dev/null; then
-              cp "$ATTEMPT_LOG" cloudflared.log
+              cp "$ATTEMPT_LOG" "$GITHUB_WORKSPACE/cloudflared.log"
               echo "Cloudflare tunnel established on attempt ${attempt}: $TUNNEL_URL"
               break
             fi
@@ -209,9 +209,9 @@ jobs:
                   summary.append(f"- {name}: downloaded and validated")
               env_name = f"NOVA_{name.upper()}_MODEL_DIR"
               with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
-                  env.write(f"{env_name}={target}\\n")
+                  env.write(f"{env_name}={target}\n")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary_file:
-              summary_file.write("## Trained model ZIPs\\n" + "\\n".join(summary) + "\\n")
+              summary_file.write("## Trained model ZIPs\n" + "\n".join(summary) + "\n")
           PY
       - name: Save trained model cache
         if: success() && steps.model-cache.outputs.cache-hit != 'true'
