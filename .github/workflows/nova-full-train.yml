@@ -201,7 +201,11 @@ jobs:
         run: |
           set -euo pipefail
           git clone --depth 1 --branch v0.32.2 https://github.com/huggingface/diffusers.git "$RUNNER_TEMP/diffusers"
-          accelerate launch "$RUNNER_TEMP/diffusers/examples/text_to_image/train_text_to_image_lora.py" --pretrained_model_name_or_path runwayml/stable-diffusion-v1-5 --train_data_dir training/image_data --image_column image --caption_column text --resolution 512 --train_batch_size 1 --gradient_accumulation_steps 4 --gradient_checkpointing --learning_rate 1e-4 --lr_scheduler constant --lr_warmup_steps 0 --max_train_steps "${{ inputs.image_steps }}" --checkpointing_steps 250 --rank 16 --output_dir artifacts/nova-image --report_to none --mixed_precision fp16
+          IMAGE_SCRIPT="$RUNNER_TEMP/diffusers/examples/text_to_image/train_text_to_image_lora.py"
+          IMAGE_ARGS=(--pretrained_model_name_or_path runwayml/stable-diffusion-v1-5 --train_data_dir training/image_data --image_column image --caption_column text --resolution 512 --train_batch_size 1 --gradient_accumulation_steps 4 --gradient_checkpointing --learning_rate 1e-4 --lr_scheduler constant --lr_warmup_steps 0 --max_train_steps "${{ inputs.image_steps }}" --checkpointing_steps 250 --rank 16 --output_dir artifacts/nova-image --report_to none --mixed_precision fp16)
+          IMAGE_RESUME=""
+          if compgen -G "artifacts/nova-image/checkpoint-*" > /dev/null; then IMAGE_RESUME="$(find artifacts/nova-image -maxdepth 1 -type d -name 'checkpoint-*' | sort -V | tail -n 1)"; fi
+          if [[ -n "$IMAGE_RESUME" ]]; then accelerate launch "$IMAGE_SCRIPT" "${IMAGE_ARGS[@]}" --resume_from_checkpoint "$IMAGE_RESUME"; else accelerate launch "$IMAGE_SCRIPT" "${IMAGE_ARGS[@]}"; fi
       - name: Save Image adapter and checkpoints
         if: always()
         uses: actions/upload-artifact@v4
