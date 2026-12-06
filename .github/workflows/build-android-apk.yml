@@ -1,10 +1,10 @@
-name: Build NOVA Android APK
+name: Build and Release NOVA Android App
 
 on:
   workflow_dispatch:
     inputs:
-      server_url:
-        description: "Optional NOVA server URL to preconfigure in the app (can also be entered on first launch)"
+      model_zip_url:
+        description: "Optional direct HTTPS URL to a model ZIP to bundle inside this APK"
         type: string
         required: false
         default: ""
@@ -15,17 +15,17 @@ on:
       - ".github/workflows/build-android-apk.yml"
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
-  group: nova-android-apk-${{ github.ref }}
+  group: nova-android-release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  build-apk:
-    name: Build NOVA APK
+  build-release:
+    name: Build native NOVA APK and publish GitHub Release
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
@@ -47,31 +47,39 @@ jobs:
       - name: Install Android compile SDK
         run: sdkmanager --install "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Validate build inputs
+      - name: Download optional model ZIP for APK bundling
         shell: bash
         env:
-          SERVER_URL: ${{ inputs.server_url }}
+          MODEL_ZIP_URL: ${{ inputs.model_zip_url }}
         run: |
           set -euo pipefail
-          if [[ -n "${SERVER_URL:-}" ]]; then
-            python - "${SERVER_URL}" <<'PY'
+          if [[ -z "${MODEL_ZIP_URL:-}" ]]; then
+            echo "No model ZIP supplied; building the native app without a bundled model."
+            exit 0
+          fi
+          python - "${MODEL_ZIP_URL}" <<'PY'
           import sys
           from urllib.parse import urlparse
-          u = urlparse(sys.argv[1])
+          u=urlparse(sys.argv[1])
           if u.scheme != "https" or not u.netloc:
-              raise SystemExit("server_url must be a complete HTTPS URL")
+              raise SystemExit("model_zip_url must be a direct HTTPS URL")
           PY
+          mkdir -p android/app/src/main/assets/models
+          curl --fail --location --retry 10 --retry-all-errors --retry-delay 5 --connect-timeout 30 --max-time 1800 "${MODEL_ZIP_URL}" -o android/app/src/main/assets/models/model-package.zip
+          unzip -t android/app/src/main/assets/models/model-package.zip
+          SIZE=$(stat -c%s android/app/src/main/assets/models/model-package.zip)
+          if (( SIZE > 1500000000 )); then
+            echo "::error::Model ZIP exceeds the 1.5 GB APK bundle limit. Publish it as a separate Release asset instead."
+            exit 1
           fi
-          echo "APK will ask for the NOVA server URL at first launch if no URL was supplied."
+          echo "Bundled model ZIP: $(du -h android/app/src/main/assets/models/model-package.zip | cut -f1)"
 
-      - name: Build debug APK
+      - name: Build native NOVA APK
         shell: bash
-        env:
-          SERVER_URL: ${{ inputs.server_url }}
         run: |
           set -euo pipefail
           cd android
-          gradle --no-daemon --stacktrace :app:assembleDebug -PnovaServerUrl="${SERVER_URL:-}"
+          gradle --no-daemon --stacktrace :app:assembleDebug
           APK="app/build/outputs/apk/debug/app-debug.apk"
           test -s "$APK"
           mkdir -p ../dist
@@ -80,7 +88,7 @@ jobs:
           sha256sum dist/NOVA-AI.apk | tee dist/SHA256SUMS.txt
           echo "APK_SIZE=$(du -h dist/NOVA-AI.apk | cut -f1)" >> "$GITHUB_ENV"
 
-      - name: Upload installable APK
+      - name: Upload installable APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: NOVA-AI-Android-APK
@@ -90,15 +98,37 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Publish APK as a GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: nova-android-v${{ github.run_number }}
+          name: NOVA Android v1.1.${{ github.run_number }}
+          body: |
+            ## NOVA Android — Native app
+
+            - Native Android dashboard (no WebView).
+            - Movable, closable floating terminal overlay.
+            - Separate notification channels: Errors, Debugging, Message Done.
+            - Network connectivity status and model ZIP import.
+            - Optional model ZIP bundled from the workflow input.
+
+            **Important:** model archive detection/import is included. A compatible on-device inference engine is not yet bundled in this build, so imported model weights are not yet executable locally.
+          files: |
+            dist/NOVA-AI.apk
+            dist/SHA256SUMS.txt
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+
       - name: Build summary
         run: |
           {
-            echo "## NOVA Android APK"
+            echo "## NOVA Android release"
             echo ""
-            echo "- Artifact: **NOVA-AI-Android-APK**"
+            echo "- APK: **NOVA-AI.apk**"
             echo "- APK size: **$APK_SIZE**"
             echo "- Package: `com.luisapps.nova`"
             echo "- Android minimum: **6.0 (API 23)**"
+            echo "- Release tag: `nova-android-v${{ github.run_number }}`"
             echo ""
-            echo "Download the artifact from this workflow run. Supply a direct HTTPS APK URL to the Android 14 emulator workflow to install and launch it with ADB."
+            echo "The APK is attached to the GitHub Release and the Actions artifact."
           } >> "$GITHUB_STEP_SUMMARY"
