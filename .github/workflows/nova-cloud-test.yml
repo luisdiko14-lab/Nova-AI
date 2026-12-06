@@ -18,10 +18,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 250
     env:
-      HF_TOKEN: \${{ secrets.HF_TOKEN }}
-      HF_PROVIDER: \${{ vars.HF_PROVIDER || 'auto' }}
-      HF_IMAGE_PROVIDER: \${{ vars.HF_IMAGE_PROVIDER || 'auto' }}
-      SESSION_MINUTES: \${{ inputs.session_minutes || 60 }}
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      HF_PROVIDER: ${{ vars.HF_PROVIDER || 'auto' }}
+      HF_IMAGE_PROVIDER: ${{ vars.HF_IMAGE_PROVIDER || 'auto' }}
+      SESSION_MINUTES: ${{ inputs.session_minutes || 60 }}
     steps:
       - uses: actions/checkout@v4
         with:
