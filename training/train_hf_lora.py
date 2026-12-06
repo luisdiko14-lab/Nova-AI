@@ -1,0 +1,74 @@
+from __future__ import annotations
+import argparse, json, os
+from pathlib import Path
+import torch
+from datasets import Dataset
+from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
+from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig, DataCollatorForLanguageModeling, Trainer, TrainingArguments
+
+def read_texts(folder: Path):
+    files = sorted(folder.rglob("*.txt"))
+    if not files:
+        raise SystemExit(f"No licensed UTF-8 .txt data found in {folder}")
+    texts = [p.read_text(encoding="utf-8").strip() for p in files]
+    texts = [x for x in texts if x]
+    if not texts:
+        raise SystemExit("Training files are empty.")
+    print(f"Loaded {len(texts)} files.")
+    return texts
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--model-id", required=True)
+    p.add_argument("--data-dir", type=Path, required=True)
+    p.add_argument("--output-dir", type=Path, required=True)
+    p.add_argument("--max-steps", type=int, default=3000)
+    p.add_argument("--block-size", type=int, default=1024)
+    p.add_argument("--batch-size", type=int, default=1)
+    p.add_argument("--gradient-accumulation", type=int, default=16)
+    p.add_argument("--learning-rate", type=float, default=2e-4)
+    p.add_argument("--save-steps", type=int, default=250)
+    p.add_argument("--resume-from-checkpoint", type=Path, default=None)
+    p.add_argument("--lora-rank", type=int, default=32)
+    a = p.parse_args()
+    if not torch.cuda.is_available():
+        raise SystemExit("CUDA GPU required; refusing to run a multi-billion parameter job on CPU.")
+    a.output_dir.mkdir(parents=True, exist_ok=True)
+    bf16 = torch.cuda.is_bf16_supported()
+    dtype = torch.bfloat16 if bf16 else torch.float16
+    token = os.getenv("HF_TOKEN") or None
+    tokenizer = AutoTokenizer.from_pretrained(a.model_id, token=token, use_fast=True)
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = tokenizer.eos_token
+    qconfig = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=dtype, bnb_4bit_use_double_quant=True)
+    model = AutoModelForCausalLM.from_pretrained(a.model_id, token=token, quantization_config=qconfig, device_map="auto", torch_dtype=dtype)
+    model.config.use_cache = False
+    model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=True)
+    model = get_peft_model(model, LoraConfig(r=a.lora_rank, lora_alpha=a.lora_rank*2, lora_dropout=0.05, bias="none", task_type="CAUSAL_LM", target_modules=["q_proj","k_proj","v_proj","o_proj","gate_proj","up_proj","down_proj"]))
+    model.print_trainable_parameters()
+    raw = read_texts(a.data_dir)
+    tokenized = tokenizer(raw, add_special_tokens=False, truncation=False)["input_ids"]
+    stream = []
+    for ids in tokenized:
+        stream.extend(ids)
+        stream.append(tokenizer.eos_token_id)
+    block = a.block_size
+    samples = [{"input_ids":stream[i:i+block]} for i in range(0,len(stream)-block,block)]
+    if len(samples) < 2:
+        raise SystemExit(f"Not enough tokens for block_size={block}; add more data or reduce block size.")
+    split = max(1,int(len(samples)*0.98))
+    train_ds = Dataset.from_list(samples[:split])
+    eval_ds = Dataset.from_list(samples[split:] or samples[-1:])
+    args = TrainingArguments(output_dir=str(a.output_dir), max_steps=a.max_steps, per_device_train_batch_size=a.batch_size, per_device_eval_batch_size=1, gradient_accumulation_steps=a.gradient_accumulation, learning_rate=a.learning_rate, lr_scheduler_type="cosine", warmup_ratio=0.03, logging_steps=10, save_strategy="steps", save_steps=a.save_steps, save_total_limit=3, eval_strategy="steps", eval_steps=a.save_steps, bf16=bf16, fp16=not bf16, gradient_checkpointing=True, optim="paged_adamw_8bit", report_to="none", remove_unused_columns=False, dataloader_pin_memory=True)
+    trainer = Trainer(model=model, args=args, train_dataset=train_ds, eval_dataset=eval_ds, data_collator=DataCollatorForLanguageModeling(tokenizer=tokenizer, mlm=False))
+    print(f"Training {a.model_id}: {a.max_steps} steps; checkpoint interval {a.save_steps}.")
+    trainer.train(resume_from_checkpoint=str(a.resume_from_checkpoint) if a.resume_from_checkpoint else None)
+    final_dir = a.output_dir / "final-adapter"
+    trainer.save_model(str(final_dir))
+    tokenizer.save_pretrained(str(final_dir))
+    meta = {"base_model":a.model_id,"artifact_type":"QLoRA adapter; requires matching base model","max_steps":a.max_steps,"block_size":block,"batch_size":a.batch_size,"gradient_accumulation":a.gradient_accumulation,"learning_rate":a.learning_rate,"lora_rank":a.lora_rank,"training_blocks":len(train_ds),"validation_blocks":len(eval_ds),"checkpoint_interval":a.save_steps}
+    (a.output_dir/"nova-training-config.json").write_text(json.dumps(meta,indent=2),encoding="utf-8")
+    print(f"Saved final adapter and resumable checkpoints in {a.output_dir}")
+
+if __name__ == "__main__":
+    main()
