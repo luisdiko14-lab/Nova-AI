@@ -1,0 +1,212 @@
+name: NOVA Full Model Training
+on:
+  workflow_dispatch:
+    inputs:
+      lite_steps:
+        description: "Lite training steps"
+        type: number
+        required: true
+        default: 100
+      thinking_steps:
+        description: "Thinking training steps"
+        type: number
+        required: true
+        default: 3000
+      pro_steps:
+        description: "Pro training steps"
+        type: number
+        required: true
+        default: 6000
+      image_steps:
+        description: "Image training steps"
+        type: number
+        required: true
+        default: 2000
+      resume_run_id:
+        description: "Previous NOVA Full Model Training run ID to resume (optional)"
+        type: string
+        required: false
+        default: ""
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: nova-full-training
+  cancel-in-progress: false
+jobs:
+  nova-lite:
+    name: NOVA-Lite-1 · short from-scratch training
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Download source snapshot
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 https://api.github.com/repos/luisdiko14-lab/Nova-AI/zipball/main -o "$RUNNER_TEMP/src.zip"
+          mkdir "$RUNNER_TEMP/src"
+          unzip -q "$RUNNER_TEMP/src.zip" -d "$RUNNER_TEMP/src"
+          SRC="$(find "$RUNNER_TEMP/src" -mindepth 1 -maxdepth 1 -type d -print -quit)"
+          cp -a "$SRC"/. "$GITHUB_WORKSPACE"/
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install --no-cache-dir -r requirements-training.txt
+      - name: Restore Lite checkpoint
+        if: inputs.resume_run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: nova-lite-checkpoint
+          path: artifacts/nova-lite
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ inputs.resume_run_id }}
+      - name: Train Lite
+        run: |
+          set -euo pipefail
+          if [[ -f artifacts/nova-lite/latest-training.pt ]]; then
+            python training/nova_lite/train.py --data-dir training/data --output-dir artifacts/nova-lite --steps "${{ inputs.lite_steps }}" --batch-size 2 --sequence-length 128 --resume-checkpoint artifacts/nova-lite/latest-training.pt
+          else
+            python training/nova_lite/train.py --data-dir training/data --output-dir artifacts/nova-lite --steps "${{ inputs.lite_steps }}" --batch-size 2 --sequence-length 128
+          fi
+      - name: Save Lite weights and training state
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nova-lite-checkpoint
+          path: artifacts/nova-lite/
+          if-no-files-found: warn
+          retention-days: 30
+
+  nova-thinking:
+    name: NOVA-Thinking-1 · long reasoning fine-tuning
+    runs-on: [self-hosted, linux, x64, gpu]
+    timeout-minutes: 360
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+    steps:
+      - name: Download source snapshot
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 https://api.github.com/repos/luisdiko14-lab/Nova-AI/zipball/main -o "$RUNNER_TEMP/src.zip"
+          mkdir "$RUNNER_TEMP/src"
+          unzip -q "$RUNNER_TEMP/src.zip" -d "$RUNNER_TEMP/src"
+          SRC="$(find "$RUNNER_TEMP/src" -mindepth 1 -maxdepth 1 -type d -print -quit)"
+          cp -a "$SRC"/. "$GITHUB_WORKSPACE"/
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install --no-cache-dir "torch>=2.3" "transformers>=4.46,<5" "datasets>=3" "accelerate>=1" "peft>=0.13" "bitsandbytes>=0.44" "safetensors>=0.4"
+      - name: Restore Thinking checkpoint
+        if: inputs.resume_run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: nova-thinking-checkpoint
+          path: artifacts/nova-thinking
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ inputs.resume_run_id }}
+      - name: Train Thinking
+        run: |
+          set -euo pipefail
+          RESUME=""
+          if compgen -G "artifacts/nova-thinking/checkpoint-*" > /dev/null; then RESUME="$(find artifacts/nova-thinking -maxdepth 1 -type d -name 'checkpoint-*' | sort -V | tail -n 1)"; fi
+          if [[ -n "$RESUME" ]]; then
+            python training/train_hf_lora.py --model-id HuggingFaceTB/SmolLM3-3B --data-dir training/thinking_data --output-dir artifacts/nova-thinking --max-steps "${{ inputs.thinking_steps }}" --block-size 1024 --batch-size 1 --gradient-accumulation 16 --save-steps 250 --lora-rank 32 --resume-from-checkpoint "$RESUME"
+          else
+            python training/train_hf_lora.py --model-id HuggingFaceTB/SmolLM3-3B --data-dir training/thinking_data --output-dir artifacts/nova-thinking --max-steps "${{ inputs.thinking_steps }}" --block-size 1024 --batch-size 1 --gradient-accumulation 16 --save-steps 250 --lora-rank 32
+          fi
+      - name: Save Thinking adapter and checkpoints
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nova-thinking-checkpoint
+          path: artifacts/nova-thinking/
+          if-no-files-found: warn
+          retention-days: 30
+
+  nova-pro:
+    name: NOVA-Pro-1 · extended general model fine-tuning
+    runs-on: [self-hosted, linux, x64, gpu]
+    timeout-minutes: 360
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+    steps:
+      - name: Download source snapshot
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 https://api.github.com/repos/luisdiko14-lab/Nova-AI/zipball/main -o "$RUNNER_TEMP/src.zip"
+          mkdir "$RUNNER_TEMP/src"
+          unzip -q "$RUNNER_TEMP/src.zip" -d "$RUNNER_TEMP/src"
+          SRC="$(find "$RUNNER_TEMP/src" -mindepth 1 -maxdepth 1 -type d -print -quit)"
+          cp -a "$SRC"/. "$GITHUB_WORKSPACE"/
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install --no-cache-dir "torch>=2.3" "transformers>=4.46,<5" "datasets>=3" "accelerate>=1" "peft>=0.13" "bitsandbytes>=0.44" "safetensors>=0.4"
+      - name: Restore Pro checkpoint
+        if: inputs.resume_run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: nova-pro-checkpoint
+          path: artifacts/nova-pro
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ inputs.resume_run_id }}
+      - name: Train Pro
+        run: |
+          set -euo pipefail
+          RESUME=""
+          if compgen -G "artifacts/nova-pro/checkpoint-*" > /dev/null; then RESUME="$(find artifacts/nova-pro -maxdepth 1 -type d -name 'checkpoint-*' | sort -V | tail -n 1)"; fi
+          if [[ -n "$RESUME" ]]; then
+            python training/train_hf_lora.py --model-id Qwen/Qwen2.5-7B-Instruct --data-dir training/pro_data --output-dir artifacts/nova-pro --max-steps "${{ inputs.pro_steps }}" --block-size 1024 --batch-size 1 --gradient-accumulation 32 --save-steps 250 --lora-rank 32 --resume-from-checkpoint "$RESUME"
+          else
+            python training/train_hf_lora.py --model-id Qwen/Qwen2.5-7B-Instruct --data-dir training/pro_data --output-dir artifacts/nova-pro --max-steps "${{ inputs.pro_steps }}" --block-size 1024 --batch-size 1 --gradient-accumulation 32 --save-steps 250 --lora-rank 32
+          fi
+      - name: Save Pro adapter and checkpoints
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nova-pro-checkpoint
+          path: artifacts/nova-pro/
+          if-no-files-found: warn
+          retention-days: 30
+
+  nova-image:
+    name: NOVA-Image-1-Lite-1B · image LoRA training
+    runs-on: [self-hosted, linux, x64, gpu]
+    timeout-minutes: 360
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+    steps:
+      - name: Download source snapshot
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 https://api.github.com/repos/luisdiko14-lab/Nova-AI/zipball/main -o "$RUNNER_TEMP/src.zip"
+          mkdir "$RUNNER_TEMP/src"
+          unzip -q "$RUNNER_TEMP/src.zip" -d "$RUNNER_TEMP/src"
+          SRC="$(find "$RUNNER_TEMP/src" -mindepth 1 -maxdepth 1 -type d -print -quit)"
+          cp -a "$SRC"/. "$GITHUB_WORKSPACE"/
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install --no-cache-dir "torch>=2.3" "diffusers[torch]>=0.32" "transformers>=4.46" "accelerate>=1" "peft>=0.13" "datasets>=3" "bitsandbytes>=0.44" "safetensors>=0.4"
+      - name: Restore Image checkpoint
+        if: inputs.resume_run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: nova-image-checkpoint
+          path: artifacts/nova-image
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ inputs.resume_run_id }}
+      - name: Validate image dataset
+        run: test -s training/image_data/metadata.jsonl || { echo "::error::Add licensed images and metadata.jsonl under training/image_data."; exit 1; }
+      - name: Train Image LoRA
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch v0.32.2 https://github.com/huggingface/diffusers.git "$RUNNER_TEMP/diffusers"
+          accelerate launch "$RUNNER_TEMP/diffusers/examples/text_to_image/train_text_to_image_lora.py" --pretrained_model_name_or_path runwayml/stable-diffusion-v1-5 --train_data_dir training/image_data --image_column image --caption_column text --resolution 512 --train_batch_size 1 --gradient_accumulation_steps 4 --gradient_checkpointing --learning_rate 1e-4 --lr_scheduler constant --lr_warmup_steps 0 --max_train_steps "${{ inputs.image_steps }}" --checkpointing_steps 250 --rank 16 --output_dir artifacts/nova-image --report_to none --mixed_precision fp16
+      - name: Save Image adapter and checkpoints
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nova-image-checkpoint
+          path: artifacts/nova-image/
+          if-no-files-found: warn
+          retention-days: 30
