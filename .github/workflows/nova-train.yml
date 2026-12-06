@@ -1,0 +1,105 @@
+name: NOVA Model Trainer
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "Choose the NOVA model trainer"
+        type: choice
+        required: true
+        default: nova-lite-1
+        options:
+          - nova-lite-1
+      steps:
+        description: "Training steps (CPU-friendly: start with 50)"
+        type: number
+        required: true
+        default: 50
+      batch_size:
+        description: "Batch size"
+        type: choice
+        required: true
+        default: "2"
+        options:
+          - "1"
+          - "2"
+          - "4"
+      sequence_length:
+        description: "Training sequence length"
+        type: choice
+        required: true
+        default: "128"
+        options:
+          - "128"
+          - "256"
+      learning_rate:
+        description: "Learning rate"
+        type: choice
+        required: true
+        default: "0.0003"
+        options:
+          - "0.0001"
+          - "0.0003"
+          - "0.0005"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nova-model-training
+  cancel-in-progress: false
+
+jobs:
+  train-lite:
+    if: ${{ inputs.model == 'nova-lite-1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Download source snapshot
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 --retry-delay 2 \
+            "https://api.github.com/repos/luisdiko14-lab/Nova-AI/zipball/main" \
+            --output "$RUNNER_TEMP/nova-source.zip"
+          mkdir -p "$RUNNER_TEMP/nova-source"
+          unzip -q "$RUNNER_TEMP/nova-source.zip" -d "$RUNNER_TEMP/nova-source"
+          SOURCE_DIR="$(find "$RUNNER_TEMP/nova-source" -mindepth 1 -maxdepth 1 -type d -print -quit)"
+          test -n "$SOURCE_DIR"
+          cp -a "$SOURCE_DIR"/. "$GITHUB_WORKSPACE"/
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-training.txt
+      - name: Install training dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --no-cache-dir -r requirements-training.txt
+      - name: Validate training dataset
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! find training/data -type f -name '*.txt' -size +0c -print -quit | grep -q .; then
+            echo "::error::No training text found. Add licensed UTF-8 .txt files under training/data/ and rerun."
+            exit 1
+          fi
+          echo "Dataset files:"
+          find training/data -type f -name '*.txt' -printf '%p (%s bytes)\n'
+      - name: Train NOVA-Lite-1 from random initialization
+        run: |
+          python training/nova_lite/train.py \
+            --data-dir training/data \
+            --output-dir artifacts/nova-lite \
+            --steps "${{ inputs.steps }}" \
+            --batch-size "${{ inputs.batch_size }}" \
+            --sequence-length "${{ inputs.sequence_length }}" \
+            --learning-rate "${{ inputs.learning_rate }}"
+      - name: Upload standalone model checkpoint and metrics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nova-lite-training-${{ github.run_number }}
+          path: artifacts/nova-lite/
+          if-no-files-found: warn
+          retention-days: 14
