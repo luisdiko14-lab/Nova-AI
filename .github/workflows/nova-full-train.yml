@@ -59,7 +59,7 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-          cache-dependency-path: .github/workflows/nova-full-train.yml
+          cache-dependency-path: requirements-training.txt
       - run: python -m pip install numpy -r requirements-training.txt
       - name: Download public-domain Lite training corpus (no account or token)
         run: |
@@ -120,7 +120,8 @@ jobs:
           python-version: "3.11"
           cache: pip
           cache-dependency-path: .github/workflows/nova-full-train.yml
-      - run: python -m pip install "torch>=2.3" "transformers>=4.53,<5" "datasets>=3" "accelerate>=1" "peft>=0.13" "bitsandbytes>=0.44" "safetensors>=0.4"
+          cache-dependency-path: requirements-hf-training.txt
+      - run: python -m pip install -r requirements-hf-training.txt
       - name: Download public instruction dataset (no account or token)
         run: |
           set -euo pipefail
@@ -193,7 +194,8 @@ jobs:
           python-version: "3.11"
           cache: pip
           cache-dependency-path: .github/workflows/nova-full-train.yml
-      - run: python -m pip install "torch>=2.3" "transformers>=4.53,<5" "datasets>=3" "accelerate>=1" "peft>=0.13" "bitsandbytes>=0.44" "safetensors>=0.4"
+          cache-dependency-path: requirements-hf-training.txt
+      - run: python -m pip install -r requirements-hf-training.txt
       - name: Download public instruction dataset (no account or token)
         run: |
           set -euo pipefail
@@ -266,7 +268,8 @@ jobs:
           python-version: "3.11"
           cache: pip
           cache-dependency-path: .github/workflows/nova-full-train.yml
-      - run: python -m pip install "torch>=2.3" "diffusers[torch]>=0.32" "transformers>=4.46" "accelerate>=1" "peft>=0.13" "datasets>=3" "bitsandbytes>=0.44" "safetensors>=0.4"
+          cache-dependency-path: requirements-image.txt
+      - run: python -m pip install -r requirements-image.txt
       - name: Restore Image checkpoint
         if: inputs.resume_run_id != ''
         uses: actions/download-artifact@v4
