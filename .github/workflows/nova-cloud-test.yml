@@ -240,8 +240,35 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          kill "$(cat "$RUNNER_TEMP/nova-bootstrap/bootstrap-server.pid")" 2>/dev/null || true
-          wait "$(cat "$RUNNER_TEMP/nova-bootstrap/bootstrap-server.pid")" 2>/dev/null || true
+          BOOTSTRAP_PID_FILE="$GITHUB_WORKSPACE/bootstrap-server.pid"
+          if [[ -f "$BOOTSTRAP_PID_FILE" ]]; then
+            BOOTSTRAP_PID="$(cat "$BOOTSTRAP_PID_FILE")"
+            if [[ "$BOOTSTRAP_PID" =~ ^[0-9]+$ ]] && kill -0 "$BOOTSTRAP_PID" 2>/dev/null; then
+              echo "Stopping bootstrap server PID $BOOTSTRAP_PID before starting NOVA..."
+              kill -TERM "$BOOTSTRAP_PID" 2>/dev/null || true
+              for attempt in $(seq 1 20); do
+                if ! kill -0 "$BOOTSTRAP_PID" 2>/dev/null; then break; fi
+                sleep 1
+              done
+              if kill -0 "$BOOTSTRAP_PID" 2>/dev/null; then
+                echo "Bootstrap server did not stop gracefully; forcing shutdown."
+                kill -KILL "$BOOTSTRAP_PID" 2>/dev/null || true
+              fi
+            fi
+            rm -f "$BOOTSTRAP_PID_FILE"
+          fi
+          # Confirm port 8000 is released before binding Uvicorn.
+          for attempt in $(seq 1 20); do
+            if ! python -c 'import socket; s=socket.socket(); s.settimeout(1); result=s.connect_ex(("127.0.0.1",8000)); s.close(); raise SystemExit(0 if result else 1)'; then
+              sleep 1
+            else
+              break
+            fi
+          done
+          if python -c 'import socket; s=socket.socket(); s.settimeout(1); result=s.connect_ex(("127.0.0.1",8000)); s.close(); raise SystemExit(0 if result else 1)'; then
+            echo "::error::Port 8000 is still occupied after stopping the bootstrap server."
+            exit 1
+          fi
           nohup python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-access-log > nova-server.log 2>&1 &
           echo $! > nova-server.pid
           for attempt in $(seq 1 60); do
