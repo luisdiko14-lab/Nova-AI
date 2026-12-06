@@ -1,0 +1,128 @@
+name: NOVA Cloud Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      session_minutes:
+        description: "Preview session length in minutes (5–240)"
+        type: number
+        required: true
+        default: 60
+
+permissions:
+  contents: read
+
+jobs:
+  cloud-test:
+    name: Start web app, then Cloudflare tunnel
+    runs-on: ubuntu-latest
+    timeout-minutes: 250
+    env:
+      HF_TOKEN: ${ secrets.HF_TOKEN }
+      HF_PROVIDER: ${ vars.HF_PROVIDER || 'auto' }
+      HF_IMAGE_PROVIDER: ${ vars.HF_IMAGE_PROVIDER || 'auto' }
+      SESSION_MINUTES: ${ inputs.session_minutes || 60 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install web dependencies
+        run: python -m pip install --disable-pip-version-check -r requirements.txt
+      - name: Generate temporary access code
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! [[ "$SESSION_MINUTES" =~ ^[0-9]+$ ]] || (( SESSION_MINUTES < 5 || SESSION_MINUTES > 240 )); then
+            echo "::error::Session length must be between 5 and 240 minutes."
+            exit 1
+          fi
+          ACCESS_CODE="$(python -c 'import secrets; print(secrets.token_urlsafe(18))')"
+          echo "NOVA_ACCESS_PASSWORD=$ACCESS_CODE" >> "$GITHUB_ENV"
+          {
+            echo "## NOVA test session"
+            echo ""
+            echo "Access code: $ACCESS_CODE"
+            echo ""
+            echo "Keep this code private. Anyone with the URL and code can use this session."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Start NOVA server before tunnel
+        shell: bash
+        run: |
+          set -euo pipefail
+          nohup python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-access-log > nova-server.log 2>&1 &
+          echo $! > nova-server.pid
+          for attempt in $(seq 1 40); do
+            if curl --fail --silent http://127.0.0.1:8000/api/health > /dev/null; then
+              echo "NOVA web server is healthy before tunnel startup."
+              exit 0
+            fi
+            if ! kill -0 "$(cat nova-server.pid)" 2>/dev/null; then cat nova-server.log; exit 1; fi
+            sleep 2
+          done
+          cat nova-server.log
+          echo "::error::NOVA server health check timed out."
+          exit 1
+      - name: Install cloudflared
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 --retry-delay 2 \
+            https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 \
+            --output /tmp/cloudflared
+          sudo install -m 0755 /tmp/cloudflared /usr/local/bin/cloudflared
+          cloudflared --version
+      - name: Start Quick Tunnel and publish URL
+        shell: bash
+        run: |
+          set -euo pipefail
+          cloudflared tunnel --url http://127.0.0.1:8000 --no-autoupdate --loglevel info > cloudflared.log 2>&1 &
+          echo $! > cloudflared.pid
+          TUNNEL_URL=""
+          for attempt in $(seq 1 60); do
+            TUNNEL_URL="$(grep -Eo 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' cloudflared.log | head -n 1 || true)"
+            if [[ -n "$TUNNEL_URL" ]]; then break; fi
+            if ! kill -0 "$(cat cloudflared.pid)" 2>/dev/null; then cat cloudflared.log; exit 1; fi
+            sleep 2
+          done
+          if [[ -z "$TUNNEL_URL" ]]; then cat cloudflared.log; echo "::error::No Quick Tunnel URL found."; exit 1; fi
+          {
+            echo ""
+            echo "## NOVA web preview"
+            echo ""
+            echo "Open: $TUNNEL_URL"
+            echo ""
+            echo "Session duration: $SESSION_MINUTES minutes"
+            echo ""
+            echo "The server started before cloudflared. Cancel this workflow to stop early."
+            echo ""
+            if [[ -z "$HF_TOKEN" ]]; then
+              echo "HF_TOKEN is not configured. Dashboard/status work; hosted chat and image requests show a setup message."
+            else
+              echo "HF_TOKEN is set. Live inference still depends on provider/model availability and account quota."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "NOVA preview URL: $TUNNEL_URL"
+      - name: Keep preview online until timeout or cancellation
+        shell: bash
+        run: |
+          set -euo pipefail
+          for ((minute=1; minute<=SESSION_MINUTES; minute++)); do
+            sleep 60
+            if ! kill -0 "$(cat cloudflared.pid)" 2>/dev/null; then cat cloudflared.log; exit 1; fi
+            if ! kill -0 "$(cat nova-server.pid)" 2>/dev/null; then cat nova-server.log; exit 1; fi
+            echo "NOVA preview running: minute $minute/$SESSION_MINUTES"
+          done
+          echo "Requested preview session completed."
+      - name: Upload server and tunnel logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nova-cloud-test-logs
+          path: |
+            nova-server.log
+            cloudflared.log
+          if-no-files-found: ignore
+          retention-days: 3
