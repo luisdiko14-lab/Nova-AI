@@ -31,16 +31,22 @@ def main():
     p.add_argument("--resume-from-checkpoint", type=Path, default=None)
     p.add_argument("--lora-rank", type=int, default=32)
     a = p.parse_args()
-    if not torch.cuda.is_available():
-        raise SystemExit("CUDA GPU required; refusing to run a multi-billion parameter job on CPU.")
     a.output_dir.mkdir(parents=True, exist_ok=True)
-    bf16 = torch.cuda.is_bf16_supported()
-    dtype = torch.bfloat16 if bf16 else torch.float16
+    has_cuda = torch.cuda.is_available()
+    bf16 = has_cuda and torch.cuda.is_bf16_supported()
+    dtype = (torch.bfloat16 if bf16 else torch.float16) if has_cuda else torch.float32
+    device = "cuda" if has_cuda else "cpu"
+    print(f"Training device: {device}; model: {a.model_id}")
     tokenizer = AutoTokenizer.from_pretrained(a.model_id, use_fast=True)
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
-    qconfig = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=dtype, bnb_4bit_use_double_quant=True)
-    model = AutoModelForCausalLM.from_pretrained(a.model_id, quantization_config=qconfig, device_map="auto", torch_dtype=dtype)
+    if has_cuda:
+        qconfig = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=dtype, bnb_4bit_use_double_quant=True)
+        model = AutoModelForCausalLM.from_pretrained(a.model_id, quantization_config=qconfig, device_map="auto", torch_dtype=dtype)
+    else:
+        # Standard GitHub-hosted runners have CPU only; load the selected small model in float32.
+        model = AutoModelForCausalLM.from_pretrained(a.model_id, torch_dtype=torch.float32)
+        model.to(device)
     model.config.use_cache = False
     model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=True)
     model = get_peft_model(model, LoraConfig(r=a.lora_rank, lora_alpha=a.lora_rank*2, lora_dropout=0.05, bias="none", task_type="CAUSAL_LM", target_modules=["q_proj","k_proj","v_proj","o_proj","gate_proj","up_proj","down_proj"]))
@@ -58,7 +64,7 @@ def main():
     split = max(1,int(len(samples)*0.98))
     train_ds = Dataset.from_list(samples[:split])
     eval_ds = Dataset.from_list(samples[split:] or samples[-1:])
-    args = TrainingArguments(output_dir=str(a.output_dir), max_steps=a.max_steps, per_device_train_batch_size=a.batch_size, per_device_eval_batch_size=1, gradient_accumulation_steps=a.gradient_accumulation, learning_rate=a.learning_rate, lr_scheduler_type="cosine", warmup_ratio=0.03, logging_steps=10, save_strategy="steps", save_steps=a.save_steps, save_total_limit=3, eval_strategy="steps", eval_steps=a.save_steps, bf16=bf16, fp16=not bf16, gradient_checkpointing=True, optim="paged_adamw_8bit", report_to="none", remove_unused_columns=False, dataloader_pin_memory=True)
+    args = TrainingArguments(output_dir=str(a.output_dir), max_steps=a.max_steps, per_device_train_batch_size=a.batch_size, per_device_eval_batch_size=1, gradient_accumulation_steps=a.gradient_accumulation, learning_rate=a.learning_rate, lr_scheduler_type="cosine", warmup_ratio=0.03, logging_steps=10, save_strategy="steps", save_steps=a.save_steps, save_total_limit=3, eval_strategy="steps", eval_steps=a.save_steps, bf16=bf16, fp16=bool(has_cuda and not bf16), gradient_checkpointing=True, optim="paged_adamw_8bit" if has_cuda else "adamw_torch", report_to="none", remove_unused_columns=False, dataloader_pin_memory=has_cuda)
     trainer = Trainer(model=model, args=args, train_dataset=train_ds, eval_dataset=eval_ds, data_collator=DataCollatorForLanguageModeling(tokenizer=tokenizer, mlm=False))
     print(f"Training {a.model_id}: {a.max_steps} steps; checkpoint interval {a.save_steps}.")
     trainer.train(resume_from_checkpoint=str(a.resume_from_checkpoint) if a.resume_from_checkpoint else None)
