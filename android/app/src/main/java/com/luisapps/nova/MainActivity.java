@@ -67,7 +67,7 @@ public class MainActivity extends Activity {
         View v = new View(this); box.addView(v, new LinearLayout.LayoutParams(1, height));
     }
 
-    private void showDashboard() {
+    private void loadBundledModelPackage() {\n        try (InputStream in=getAssets().open("models/model-package.zip")) {\n            File dir=new File(getFilesDir(), "models");\n            if(!dir.exists() && !dir.mkdirs()) throw new IOException("Cannot create model directory");\n            File outFile=new File(dir,"bundled-model.zip");\n            try(OutputStream out=new FileOutputStream(outFile)){ byte[] b=new byte[1024*1024]; int n; while((n=in.read(b))!=-1) out.write(b,0,n); }\n            lastImport="Bundled model ZIP copied to app storage: "+outFile.getAbsolutePath();\n            if(modelText!=null) modelText.setText(lastImport);\n            addLog("Bundled model package detected.");\n            postNotice("nova_done","Model package ready","Bundled model ZIP copied into NOVA storage.",203);\n        } catch (java.io.FileNotFoundException ignored) { /* No optional model bundle was supplied to this APK build. */ }\n        catch(Exception e){ addLog("ERROR loading bundled model: "+e); postNotice("nova_errors","Bundled model failed",e.getMessage(),204); }\n    }\n\n    private void showDashboard() {
         root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(22, 26, 22, 20); root.setBackgroundColor(Color.rgb(7, 11, 22));
         ScrollView scroll = new ScrollView(this);
