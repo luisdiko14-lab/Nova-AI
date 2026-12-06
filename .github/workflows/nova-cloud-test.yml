@@ -83,9 +83,30 @@ jobs:
           # Keep the tunnel attached to a local bootstrap server while model files and
           # Python dependencies are prepared. The same port is handed to NOVA later.
           mkdir -p "$RUNNER_TEMP/nova-bootstrap"
-          printf 'NOVA is starting. Please refresh in a moment.\n' > "$RUNNER_TEMP/nova-bootstrap/index.html"
-          cd "$RUNNER_TEMP/nova-bootstrap"
-          nohup python -m http.server 8000 --bind 127.0.0.1 > "$GITHUB_WORKSPACE/bootstrap-server.log" 2>&1 &
+          cat > "$GITHUB_WORKSPACE/nova-bootstrap-server.py" <<'PY'
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+          import json, time
+          class Handler(BaseHTTPRequestHandler):
+              def respond(self, status, payload, content_type):
+                  body = payload.encode("utf-8")
+                  self.send_response(status)
+                  self.send_header("Content-Type", content_type)
+                  self.send_header("Content-Length", str(len(body)))
+                  self.send_header("Cache-Control", "no-store")
+                  if status == 503: self.send_header("Retry-After", "10")
+                  self.end_headers()
+                  self.wfile.write(body)
+              def do_GET(self):
+                  print(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} bootstrap GET {self.path}", flush=True)
+                  if self.path.startswith("/api/"):
+                      self.respond(503, json.dumps({"status":"starting","message":"NOVA is still preparing. Retry in a few seconds.","retry_after_seconds":10}), "application/json; charset=utf-8")
+                  else:
+                      page = "<!doctype html><meta name=viewport content=width=device-width><meta http-equiv=refresh content=12><title>NOVA starting</title><body style='background:#090e19;color:#edf4ff;font:16px sans-serif;padding:3rem'><h1>✳ NOVA AI</h1><p>NOVA is starting and preparing its models.</p><p>This page refreshes automatically.</p></body>"
+                      self.respond(200, page, "text/html; charset=utf-8")
+              def log_message(self, fmt, *args): print("bootstrap: " + (fmt % args), flush=True)
+          ThreadingHTTPServer(("127.0.0.1", 8000), Handler).serve_forever()
+          PY
+          nohup python -u "$GITHUB_WORKSPACE/nova-bootstrap-server.py" > "$GITHUB_WORKSPACE/bootstrap-server.log" 2>&1 &
           echo $! > "$GITHUB_WORKSPACE/bootstrap-server.pid"
           sleep 1
           if ! kill -0 "$(cat "$GITHUB_WORKSPACE/bootstrap-server.pid")" 2>/dev/null; then
@@ -93,6 +114,9 @@ jobs:
             echo "::error::Bootstrap server failed to start."
             exit 1
           fi
+          curl --fail --silent http://127.0.0.1:8000/ >/dev/null
+          STATUS="$(curl -sS -o /tmp/nova-bootstrap-diagnostics.json -w "%{http_code}" http://127.0.0.1:8000/api/diagnostics)"
+          [[ "$STATUS" == "503" ]] || { echo "Bootstrap API did not return expected 503 startup status (HTTP $STATUS)"; exit 1; }
           TUNNEL_URL=""
           for attempt in $(seq 1 10); do
             ATTEMPT_LOG="$GITHUB_WORKSPACE/cloudflared-attempt-${attempt}.log"
