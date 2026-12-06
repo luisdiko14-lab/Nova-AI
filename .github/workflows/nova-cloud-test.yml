@@ -291,7 +291,7 @@ jobs:
             echo "::error::Port 8000 is still occupied after stopping the bootstrap server."
             exit 1
           fi
-          nohup python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-access-log > nova-server.log 2>&1 &
+          nohup python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --log-level debug --access-log > nova-server.log 2>&1 &
           echo $! > nova-server.pid
           for attempt in $(seq 1 60); do
             if curl --fail --silent http://127.0.0.1:8000/api/health > /dev/null; then
@@ -301,6 +301,13 @@ jobs:
             if ! kill -0 "$(cat nova-server.pid)" 2>/dev/null; then cat nova-server.log; exit 1; fi
             sleep 2
           done
+          echo "NOVA startup timed out; collecting process and port diagnostics."
+          ps auxww | grep -E "uvicorn|cloudflared|bootstrap" | grep -v grep || true
+          ss -ltnp || true
+          echo "Health endpoint probe:"
+          curl -sS -D - --max-time 5 http://127.0.0.1:8000/api/health || true
+          echo "Authenticated diagnostics endpoint probe:"
+          curl -sS -D - --max-time 5 -H "X-NOVA-Access: $NOVA_ACCESS_PASSWORD" http://127.0.0.1:8000/api/diagnostics || true
           cat nova-server.log
           echo "::error::NOVA server health check timed out."
           exit 1
