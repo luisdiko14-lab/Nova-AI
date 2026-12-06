@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from huggingface_hub import InferenceClient
 
-from app.runtime import generate_text, generate_trained_image, trained_model_status
+from app.runtime import generate_text, generate_trained_image, model_diagnostics, trained_model_status
 from pydantic import BaseModel, Field
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
@@ -107,6 +107,21 @@ async def health():
     }
 
 
+@app.get("/api/diagnostics", dependencies=[Depends(check_access)])
+async def diagnostics():
+    token_configured = bool(os.getenv("HF_TOKEN") or os.getenv("HUGGINGFACEHUB_API_TOKEN"))
+    lite = model_diagnostics("lite")
+    warnings = list(lite["warnings"])
+    if not token_configured and not lite["loaded"]:
+        warnings.append("HF_TOKEN is not configured, so Lite cannot fall back to hosted preview if its checkpoint fails.")
+    return {
+        "status": "warning" if warnings else "ok",
+        "lite": lite,
+        "hosted_fallback_configured": token_configured,
+        "warnings": warnings,
+    }
+
+
 @app.get("/api/models", dependencies=[Depends(check_access)])
 async def models():
     configured = bool(os.getenv("HF_TOKEN") or os.getenv("HUGGINGFACEHUB_API_TOKEN"))
@@ -122,9 +137,14 @@ async def chat(body: ChatBody):
     model = TEXT_MODELS.get(body.model)
     if model is None:
         raise HTTPException(400, "Unknown NOVA text model.")
-    trained_answer = await asyncio.to_thread(generate_text, model["runtime_key"], [m.model_dump() for m in body.messages], body.max_new_tokens, body.temperature)
+    try:
+        trained_answer = await asyncio.to_thread(generate_text, model["runtime_key"], [m.model_dump() for m in body.messages], body.max_new_tokens, body.temperature)
+    except Exception:
+        logger.exception("NOVA_%s_INFERENCE_FAILED; trying hosted fallback", model["runtime_key"].upper())
+        trained_answer = None
     if trained_answer:
         return {"model": body.model, "is_nova_checkpoint": True, "answer": trained_answer}
+    logger.warning("NOVA_%s_HOSTED_FALLBACK: trained checkpoint unavailable; using preview backend", model["runtime_key"].upper())
     token = token_or_error()
     messages = [{
         "role": "system",
