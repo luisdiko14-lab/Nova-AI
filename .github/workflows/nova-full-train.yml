@@ -118,7 +118,7 @@ jobs:
           set -euo pipefail
           mkdir -p training/thinking_data
           curl --fail --location --retry 5 --retry-all-errors --connect-timeout 20 --max-time 240 \
-            https://raw.githubusercontent.com/databrickslabs/dolly/master/data/databricks-dolly-15k.jsonl \
+            https://huggingface.co/datasets/databricks/databricks-dolly-15k/resolve/bdd27f4d94b9c1f951818a7da7fd7aeea5dbff1a/databricks-dolly-15k.jsonl \
             -o "$RUNNER_TEMP/dolly-15k.jsonl"
           test "$(wc -c < "$RUNNER_TEMP/dolly-15k.jsonl")" -gt 1000000
           python - "$RUNNER_TEMP/dolly-15k.jsonl" "training/thinking_data/dolly-instructions.txt" <<'PY'
@@ -154,7 +154,7 @@ jobs:
           if [[ -n "$RESUME" ]]; then
             python training/train_hf_lora.py --model-id HuggingFaceTB/SmolLM2-360M-Instruct --data-dir training/thinking_data --output-dir artifacts/nova-thinking --max-steps "${{ inputs.thinking_steps || 3000 }}" --block-size 512 --batch-size 1 --gradient-accumulation 16 --save-steps 250 --lora-rank 32 --resume-from-checkpoint "$RESUME"
           else
-            python training/train_hf_lora.py --model-id HuggingFaceTB/SmolLM2-360M-Instruct --data-dir training/thinking_data --output-dir artifacts/nova-thinking --max-steps "${{ inputs.thinking_steps }}" --block-size 512 --batch-size 1 --gradient-accumulation 16 --save-steps 250 --lora-rank 32
+            python training/train_hf_lora.py --model-id HuggingFaceTB/SmolLM2-360M-Instruct --data-dir training/thinking_data --output-dir artifacts/nova-thinking --max-steps "${{ inputs.thinking_steps || 300 }}" --block-size 512 --batch-size 1 --gradient-accumulation 16 --save-steps 250 --lora-rank 32
           fi
       - name: Save Thinking adapter and checkpoints
         if: always()
@@ -187,7 +187,7 @@ jobs:
           set -euo pipefail
           mkdir -p training/pro_data
           curl --fail --location --retry 5 --retry-all-errors --connect-timeout 20 --max-time 240 \
-            https://raw.githubusercontent.com/databrickslabs/dolly/master/data/databricks-dolly-15k.jsonl \
+            https://huggingface.co/datasets/databricks/databricks-dolly-15k/resolve/bdd27f4d94b9c1f951818a7da7fd7aeea5dbff1a/databricks-dolly-15k.jsonl \
             -o "$RUNNER_TEMP/dolly-15k.jsonl"
           test "$(wc -c < "$RUNNER_TEMP/dolly-15k.jsonl")" -gt 1000000
           python - "$RUNNER_TEMP/dolly-15k.jsonl" "training/pro_data/dolly-instructions.txt" <<'PY'
@@ -223,7 +223,7 @@ jobs:
           if [[ -n "$RESUME" ]]; then
             python training/train_hf_lora.py --model-id Qwen/Qwen2.5-0.5B-Instruct --data-dir training/pro_data --output-dir artifacts/nova-pro --max-steps "${{ inputs.pro_steps || 6000 }}" --block-size 512 --batch-size 1 --gradient-accumulation 32 --save-steps 250 --lora-rank 32 --resume-from-checkpoint "$RESUME"
           else
-            python training/train_hf_lora.py --model-id Qwen/Qwen2.5-0.5B-Instruct --data-dir training/pro_data --output-dir artifacts/nova-pro --max-steps "${{ inputs.pro_steps }}" --block-size 512 --batch-size 1 --gradient-accumulation 32 --save-steps 250 --lora-rank 32
+            python training/train_hf_lora.py --model-id Qwen/Qwen2.5-0.5B-Instruct --data-dir training/pro_data --output-dir artifacts/nova-pro --max-steps "${{ inputs.pro_steps || 500 }}" --block-size 512 --batch-size 1 --gradient-accumulation 32 --save-steps 250 --lora-rank 32
           fi
       - name: Save Pro adapter and checkpoints
         if: always()
@@ -263,6 +263,7 @@ jobs:
         id: image_data
         run: |
           set -euo pipefail
+          mkdir -p training/image_data
           if [[ -s training/image_data/metadata.jsonl ]] && find training/image_data -type f \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.webp' \) | grep -q .; then
             echo "available=true" >> "$GITHUB_OUTPUT"
             echo "Image dataset found; training will proceed."
