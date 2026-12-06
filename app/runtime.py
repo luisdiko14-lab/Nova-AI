@@ -11,6 +11,7 @@ log = logging.getLogger("nova.runtime")
 _lock = Lock()
 _text_cache = {}
 _image_pipeline = None
+_load_errors: dict[str, str] = {}
 
 
 def _model_dir(name: str) -> Path | None:
@@ -55,6 +56,7 @@ def _load_text(model_key: str):
             model.eval()
             _text_cache[model_key] = ("transformers", model, tokenizer)
         log.info("Loaded trained NOVA %s model from %s", model_key, folder)
+        _load_errors.pop(model_key, None)
         return _text_cache[model_key]
 
 
@@ -64,14 +66,55 @@ def trained_model_status(model_key: str) -> bool:
         return bool(folder and (folder / "pytorch_lora_weights.safetensors").is_file())
     try:
         return _load_text(model_key) is not None
-    except Exception:
-        log.exception("Unable to load trained NOVA %s model", model_key)
+    except Exception as exc:
+        _load_errors[model_key] = f"{type(exc).__name__}: {exc}"
+        log.exception("NOVA_%s_MODEL_LOAD_FAILED: unable to load trained model", model_key.upper())
         return False
+
+
+def model_diagnostics(model_key: str) -> dict:
+    folder = _model_dir(model_key)
+    result = {
+        "model": model_key,
+        "configured": bool(os.getenv(f"NOVA_{model_key.upper()}_MODEL_DIR", "").strip()),
+        "directory_exists": bool(folder),
+        "loaded": model_key in _text_cache,
+        "load_error": _load_errors.get(model_key),
+        "warnings": [],
+    }
+    if not result["configured"]:
+        result["warnings"].append("No trained model directory configured; hosted preview fallback will be used.")
+    elif folder is None:
+        result["warnings"].append("Configured model directory does not exist.")
+    elif model_key == "lite":
+        expected = ["config.json", "nova-lite-1-30m.safetensors"]
+        missing = [name for name in expected if not (folder / name).is_file()]
+        if missing:
+            result["warnings"].append("Missing Lite checkpoint files: " + ", ".join(missing))
+        config_path = folder / "config.json"
+        if config_path.is_file():
+            try:
+                config = json.loads(config_path.read_text(encoding="utf-8"))
+                for key in ("hidden_size", "layers", "attention_heads", "max_sequence_length"):
+                    if key in config and (not isinstance(config[key], int) or config[key] <= 0):
+                        result["warnings"].append(f"Invalid Lite config value: {key}={config[key]!r}")
+                if config.get("weights_file") and Path(config["weights_file"]).name != config["weights_file"]:
+                    result["warnings"].append("Lite weights_file must be a filename, not a path.")
+            except Exception as exc:
+                result["warnings"].append(f"Could not parse Lite config.json ({type(exc).__name__}: {exc}).")
+    if model_key in _load_errors:
+        result["warnings"].append("Model load failed: " + _load_errors[model_key])
+    return result
 
 
 def generate_text(model_key: str, messages: list[dict], max_new_tokens: int, temperature: float) -> str | None:
     import torch
-    loaded = _load_text(model_key)
+    try:
+        loaded = _load_text(model_key)
+    except Exception as exc:
+        _load_errors[model_key] = f"{type(exc).__name__}: {exc}"
+        log.exception("NOVA_%s_MODEL_LOAD_FAILED during inference", model_key.upper())
+        return None
     if loaded is None:
         return None
     kind, model, tokenizer = loaded
@@ -95,7 +138,10 @@ def generate_text(model_key: str, messages: list[dict], max_new_tokens: int, tem
                 if next_id <= 255:
                     generated.append(next_id)
                 ids.append(next_id)
-        return bytes(generated).decode("utf-8", errors="replace").strip()
+        answer = bytes(generated).decode("utf-8", errors="replace").strip()
+        if not answer:
+            log.warning("NOVA_LITE_EMPTY_OUTPUT: checkpoint generated no printable UTF-8 bytes; check tokenizer/byte-vocabulary compatibility and training quality.")
+        return answer
     inputs = tokenizer(prompt, return_tensors="pt", truncation=True, max_length=min(int(tokenizer.model_max_length), 2048))
     device = next(model.parameters()).device
     inputs = {k: v.to(device) for k, v in inputs.items()}
