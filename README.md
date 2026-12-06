@@ -50,3 +50,35 @@ References:
 - https://huggingface.co/HuggingFaceTB/SmolLM3-3B
 - https://huggingface.co/Qwen/Qwen2.5-7B-Instruct
 - https://huggingface.co/black-forest-labs/FLUX.1-schnell
+
+## Train the entire NOVA family in one workflow
+
+Open **Actions → NOVA Full Model Training → Run workflow**. One dispatch creates four independent jobs that run in parallel:
+
+| Job | Training approach | Default work |
+|---|---|---:|
+| NOVA-Lite-1 | From-scratch 30M decoder-only model, CPU runner | 100 steps |
+| NOVA-Thinking-1 | SmolLM3-3B QLoRA adapter | 3,000 steps |
+| NOVA-Pro-1 | Qwen2.5-7B-Instruct QLoRA adapter | 6,000 steps |
+| NOVA-Image-1-Lite-1B | Stable Diffusion 1.5-class LoRA adapter | 2,000 steps |
+
+The Lite checkpoint is a standalone model. Thinking and Pro outputs are LoRA adapters and require their named base models. The initial Image output is also an adapter, not a standalone 1B model.
+
+### Data required before training
+
+- Lite: add licensed UTF-8 text files under `training/data/`.
+- Thinking: add reasoning, maths, logic and code text under `training/thinking_data/`.
+- Pro: add multilingual instruction, conversation, coding and knowledge text under `training/pro_data/`.
+- Image: add licensed images and `metadata.jsonl` under `training/image_data/`.
+
+No private, scraped, or license-incompatible data. Record source, license, language and version. The workflow intentionally fails a model job if its data is missing; other model jobs remain independent.
+
+### Free GPU runner requirement
+
+Lite uses a standard GitHub-hosted CPU runner. Thinking, Pro and Image require a CUDA GPU runner registered with these labels: `self-hosted`, `linux`, `x64`, `gpu`. GitHub-hosted standard runners do not provide a GPU. Connect an eligible free external GPU session as that runner before launching those three jobs; otherwise they remain queued. A suitable GPU and enough VRAM are still required (especially for Pro).
+
+Add `HF_TOKEN` as a repository Actions secret for model downloads where Hugging Face requires authentication. Check the selected base-model and dataset licenses before training or redistributing outputs.
+
+### Saving and resuming
+
+Each job saves periodic checkpoints and uploads its final weights/adapter, configuration and training state as a GitHub Actions artifact for 30 days, including when a job fails after producing files. To continue a previous run, enter that run's ID in `resume_run_id`; each job restores its own artifact. Cancelled jobs can only upload files if the runner reaches the always-run upload step. Download artifacts promptly; they expire after 30 days.
