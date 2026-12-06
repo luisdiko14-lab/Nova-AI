@@ -1,145 +1,230 @@
 package com.luisapps.nova;
 
 import android.app.Activity;
-import android.os.Bundle;
-import android.graphics.Color;
-import android.view.View;
-import android.view.inputmethod.InputMethodManager;
+import android.app.AlertDialog;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.content.Context;
-import android.webkit.WebChromeClient;
-import android.webkit.WebResourceError;
-import android.webkit.WebResourceRequest;
-import android.webkit.WebView;
-import android.webkit.WebViewClient;
-import android.widget.Button;
-import android.widget.EditText;
-import android.widget.LinearLayout;
-import android.widget.ProgressBar;
-import android.widget.TextView;
-import android.widget.Toast;
-import android.content.SharedPreferences;
-import android.view.Gravity;
-import android.view.WindowManager;
+import android.content.Intent;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.provider.Settings;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.*;
+import java.io.*;
+import java.util.Locale;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 
 public class MainActivity extends Activity {
-    private WebView webView;
-    private LinearLayout root;
-    private EditText urlInput;
-    private ProgressBar progress;
-    private TextView status;
-    private SharedPreferences prefs;
+    private static final int PICK_MODEL = 41;
+    private LinearLayout root, content;
+    private TextView statusText, modelText, logText;
+    private String lastImport = "No model package imported yet.";
+    private final String[] logs = new String[]{"NOVA native runtime initialized.", "Model manager ready.", "Waiting for a model package."};
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        getWindow().setStatusBarColor(Color.rgb(9, 14, 25));
-        getWindow().setNavigationBarColor(Color.rgb(9, 14, 25));
-        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-        prefs = getSharedPreferences("nova", MODE_PRIVATE);
-        String saved = prefs.getString("server_url", BuildConfig.DEFAULT_SERVER_URL);
-        if (saved == null || saved.trim().isEmpty()) showConnectScreen();
-        else openServer(saved);
+        getWindow().setStatusBarColor(Color.rgb(7, 11, 22));
+        getWindow().setNavigationBarColor(Color.rgb(7, 11, 22));
+        createChannels();
+        showDashboard();
+        requestNotificationPermission();
     }
 
-    private void showConnectScreen() {
-        root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setGravity(Gravity.CENTER);
-        root.setPadding(28, 36, 28, 36);
-        root.setBackgroundColor(Color.rgb(9, 14, 25));
+    private GradientDrawable panel(int color, int stroke) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(color); d.setCornerRadius(26);
+        d.setStroke(1, stroke);
+        return d;
+    }
 
-        TextView title = new TextView(this);
-        title.setText("✳  NOVA AI");
-        title.setTextColor(Color.WHITE);
-        title.setTextSize(30);
-        title.setGravity(Gravity.CENTER);
-        root.addView(title, new LinearLayout.LayoutParams(-1, -2));
+    private TextView text(String value, int size, int color, boolean bold) {
+        TextView t = new TextView(this);
+        t.setText(value); t.setTextSize(size); t.setTextColor(color);
+        if (bold) t.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        return t;
+    }
 
-        TextView hint = new TextView(this);
-        hint.setText("Connect to your NOVA server");
-        hint.setTextColor(Color.rgb(160, 177, 204));
-        hint.setTextSize(15);
-        hint.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(-1, -2);
-        hp.topMargin = 14;
-        root.addView(hint, hp);
+    private Button button(String label, Runnable action) {
+        Button b = new Button(this);
+        b.setText(label); b.setAllCaps(false); b.setTextColor(Color.WHITE);
+        b.setBackground(panel(Color.rgb(32, 54, 83), Color.rgb(50, 178, 226)));
+        b.setOnClickListener(v -> action.run());
+        return b;
+    }
 
-        urlInput = new EditText(this);
-        urlInput.setSingleLine(true);
-        urlInput.setTextColor(Color.WHITE);
-        urlInput.setHintTextColor(Color.GRAY);
-        urlInput.setHint("https://your-nova-server.example");
-        urlInput.setText(prefs.getString("server_url", BuildConfig.DEFAULT_SERVER_URL));
-        urlInput.setInputType( android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
-        LinearLayout.LayoutParams up = new LinearLayout.LayoutParams(-1, -2);
-        up.topMargin = 26;
-        root.addView(urlInput, up);
+    private void addGap(LinearLayout box, int height) {
+        View v = new View(this); box.addView(v, new LinearLayout.LayoutParams(1, height));
+    }
 
-        Button connect = new Button(this);
-        connect.setText("Connect to NOVA");
-        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(-1, -2);
-        bp.topMargin = 12;
-        root.addView(connect, bp);
-        status = new TextView(this);
-        status.setTextColor(Color.rgb(160, 177, 204));
-        status.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(-1, -2);
-        sp.topMargin = 16;
-        root.addView(status, sp);
-        connect.setOnClickListener(v -> {
-            String url = urlInput.getText().toString().trim();
-            if (!url.startsWith("https://")) {
-                status.setText("Enter a complete https:// server URL.");
-                return;
-            }
-            prefs.edit().putString("server_url", url).apply();
-            ((InputMethodManager)getSystemService(Context.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(urlInput.getWindowToken(), 0);
-            openServer(url);
-        });
+    private void showDashboard() {
+        root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(22, 26, 22, 20); root.setBackgroundColor(Color.rgb(7, 11, 22));
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout page = new LinearLayout(this); page.setOrientation(LinearLayout.VERTICAL);
+        TextView brand = text("✳  NOVA", 30, Color.WHITE, true);
+        page.addView(brand);
+        page.addView(text("ON-DEVICE AI CONTROL CENTER", 11, Color.rgb(71, 199, 235), true));
+        addGap(page, 22);
+        LinearLayout hero = new LinearLayout(this); hero.setOrientation(LinearLayout.VERTICAL); hero.setPadding(18,18,18,18);
+        hero.setBackground(panel(Color.rgb(17, 27, 46), Color.rgb(39, 105, 145)));
+        hero.addView(text("Your AI. Your device.", 22, Color.WHITE, true));
+        addGap(hero, 7);
+        hero.addView(text("Native Android workspace · Local model library · Floating terminal", 13, Color.rgb(170,190,216), false));
+        addGap(hero, 16);
+        statusText = text("●  APP READY  ·  " + networkStatus(), 12, Color.rgb(94, 225, 177), true);
+        hero.addView(statusText);
+        page.addView(hero);
+        addGap(page, 18);
+
+        page.addView(text("QUICK ACTIONS", 12, Color.rgb(106, 201, 235), true));
+        addGap(page, 8);
+        page.addView(button("Open floating NOVA Terminal", this::openTerminal));
+        addGap(page, 9);
+        page.addView(button("Import model ZIP", this::pickModel));
+        addGap(page, 9);
+        page.addView(button("Notification & permission setup", this::showPermissions));
+        addGap(page, 20);
+
+        page.addView(text("MODEL LIBRARY", 12, Color.rgb(106, 201, 235), true));
+        addGap(page, 8);
+        LinearLayout modelCard = new LinearLayout(this); modelCard.setPadding(16,16,16,16); modelCard.setOrientation(LinearLayout.VERTICAL);
+        modelCard.setBackground(panel(Color.rgb(17, 27, 46), Color.rgb(43, 66, 96)));
+        modelText = text(lastImport, 14, Color.WHITE, false); modelCard.addView(modelText);
+        addGap(modelCard, 7);
+        modelCard.addView(text("Recognized formats: GGUF, SafeTensors, PyTorch, ONNX. GGUF local inference engine will be enabled when its native runtime is packaged.", 12, Color.rgb(160,178,204), false));
+        page.addView(modelCard);
+        addGap(page, 20);
+
+        page.addView(text("LIVE ACTIVITY", 12, Color.rgb(106, 201, 235), true));
+        addGap(page, 8);
+        logText = text(String.join("\n", logs), 12, Color.rgb(163, 190, 212), false);
+        logText.setPadding(15,15,15,15); logText.setBackground(panel(Color.rgb(12,18,31), Color.rgb(40,57,78)));
+        page.addView(logText);
+        addGap(page, 16);
+        page.addView(button("Refresh device status", () -> {
+            statusText.setText("●  APP READY  ·  " + networkStatus());
+            addLog("Device status refreshed.");
+        }));
+        scroll.addView(page); root.addView(scroll, new LinearLayout.LayoutParams(-1,0,1));
         setContentView(root);
     }
 
-    private void openServer(String url) {
-        Uri uri = Uri.parse(url);
-        if (!"https".equals(uri.getScheme()) || uri.getHost() == null) {
-            prefs.edit().remove("server_url").apply();
-            showConnectScreen();
+    private String networkStatus() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE);
+            Network n = cm.getActiveNetwork();
+            NetworkCapabilities c = cm.getNetworkCapabilities(n);
+            if (c == null) return "OFFLINE";
+            if (c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return "Wi-Fi connected";
+            if (c.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) return "Mobile data connected";
+            return "Network connected";
+        } catch (Exception e) { return "Network status unavailable"; }
+    }
+
+    private void addLog(String line) {
+        String[] next = new String[Math.min(logs.length + 1, 12)];
+        int start = Math.max(0, logs.length - (next.length - 1));
+        int count = 0;
+        for (int i=start; i<logs.length; i++) next[count++] = logs[i];
+        next[count] = line;
+        System.arraycopy(next,0,logs,0,Math.min(logs.length,next.length)); // preserve backing array
+        if (logText != null) logText.setText(String.join("\n", next));
+        android.util.Log.i("NOVA", line);
+    }
+
+    private void createChannels() {
+        if (Build.VERSION.SDK_INT >= 26) {
+            NotificationManager nm = getSystemService(NotificationManager.class);
+            nm.createNotificationChannel(new NotificationChannel("nova_errors","Errors",NotificationManager.IMPORTANCE_HIGH));
+            nm.createNotificationChannel(new NotificationChannel("nova_debug","Debugging",NotificationManager.IMPORTANCE_LOW));
+            nm.createNotificationChannel(new NotificationChannel("nova_done","Message Done",NotificationManager.IMPORTANCE_DEFAULT));
+        }
+    }
+
+    private void requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 70);
+    }
+
+    private void openTerminal() {
+        if (!Settings.canDrawOverlays(this)) {
+            new AlertDialog.Builder(this).setTitle("Allow floating terminal")
+                .setMessage("NOVA needs the Display over other apps permission to show its movable terminal.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Open settings", (d,w) -> startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())))).show();
             return;
         }
-        webView = new WebView(this);
-        webView.setBackgroundColor(Color.rgb(9, 14, 25));
-        webView.getSettings().setJavaScriptEnabled(true);
-        webView.getSettings().setDomStorageEnabled(true);
-        webView.getSettings().setDatabaseEnabled(true);
-        webView.getSettings().setLoadsImagesAutomatically(true);
-        webView.setWebChromeClient(new WebChromeClient() {
-            @Override public void onProgressChanged(WebView view, int value) {
-                if (progress != null) progress.setProgress(value);
-            }
-        });
-        webView.setWebViewClient(new WebViewClient() {
-            @Override public void onPageFinished(WebView view, String loadedUrl) {
-                getActionBar();
-            }
-            @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (request.isForMainFrame()) Toast.makeText(MainActivity.this, "NOVA connection failed. Check your server URL and connection.", Toast.LENGTH_LONG).show();
-            }
-        });
-        setContentView(webView);
-        webView.loadUrl(url);
+        startService(new Intent(this, OverlayTerminalService.class));
+        addLog("Floating terminal opened.");
     }
 
-    @Override public void onBackPressed() {
-        if (webView != null && webView.canGoBack()) webView.goBack();
-        else if (webView != null) {
-            webView.destroy();
-            webView = null;
-            showConnectScreen();
-        } else super.onBackPressed();
+    private void showPermissions() {
+        String info = "Notifications: separate Errors, Debugging and Message Done channels.\n\n"
+            + "Display over other apps: floating terminal.\n\n"
+            + "Network state: connection type/status only; NOVA does not inspect other apps' traffic.\n\n"
+            + "Install unknown apps: only needed if you later choose to install a trusted APK model runtime; Android still asks for confirmation.\n\n"
+            + "Model ZIPs are imported through Android's file picker. No broad storage permission is required.";
+        new AlertDialog.Builder(this).setTitle("NOVA permissions").setMessage(info)
+            .setPositiveButton("Overlay settings", (d,w) -> startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName()))))
+            .setNeutralButton("App install settings", (d,w) -> {
+                if (Build.VERSION.SDK_INT >= 26) startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
+            }).setNegativeButton("Close", null).show();
     }
 
-    @Override protected void onDestroy() {
-        if (webView != null) webView.destroy();
-        super.onDestroy();
+    private void pickModel() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.setType("application/zip"); i.addCategory(Intent.CATEGORY_OPENABLE);
+        startActivityForResult(i, PICK_MODEL);
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode,resultCode,data);
+        if (requestCode == PICK_MODEL && resultCode == RESULT_OK && data != null) {
+            Uri uri = data.getData();
+            try {
+                getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                inspectZip(uri);
+            } catch (Exception e) { Toast.makeText(this, "Could not read model ZIP: " + e.getMessage(), Toast.LENGTH_LONG).show(); addLog("ERROR importing model ZIP: " + e); }
+        }
+    }
+
+    private void inspectZip(Uri uri) throws Exception {
+        boolean gguf=false, safe=false, torch=false, onnx=false;
+        int entries=0;
+        try (InputStream raw=getContentResolver().openInputStream(uri); ZipInputStream zip=new ZipInputStream(new BufferedInputStream(raw))) {
+            ZipEntry entry;
+            while ((entry=zip.getNextEntry()) != null) {
+                if (entry.isDirectory()) continue;
+                entries++;
+                String n=entry.getName().toLowerCase(Locale.ROOT);
+                if (n.endsWith(".gguf")) gguf=true;
+                if (n.endsWith(".safetensors")) safe=true;
+                if (n.endsWith(".pt") || n.endsWith(".pth") || n.endsWith(".bin")) torch=true;
+                if (n.endsWith(".onnx")) onnx=true;
+            }
+        }
+        StringBuilder types=new StringBuilder();
+        if (gguf) types.append("GGUF ");
+        if (safe) types.append("SafeTensors ");
+        if (torch) types.append("PyTorch ");
+        if (onnx) types.append("ONNX ");
+        if (types.length()==0) types.append("Unknown");
+        lastImport="ZIP inspected · "+entries+" files · "+types.toString().trim();
+        modelText.setText(lastImport);
+        addLog("Model ZIP inspected: "+types.toString().trim());
+        String message=gguf ? "GGUF detected. Package recognized; local inference requires the NOVA native inference engine." :
+            "Detected: "+types+". This format is identified, but not yet enabled for local inference.";
+        new AlertDialog.Builder(this).setTitle("Model package inspected").setMessage(message).setPositiveButton("OK",null).show();
     }
 }
