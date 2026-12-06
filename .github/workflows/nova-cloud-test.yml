@@ -85,8 +85,13 @@ jobs:
           printf 'NOVA is starting. Please refresh in a moment.\n' > "$RUNNER_TEMP/nova-bootstrap/index.html"
           cd "$RUNNER_TEMP/nova-bootstrap"
           nohup python -m http.server 8000 --bind 127.0.0.1 > "$GITHUB_WORKSPACE/bootstrap-server.log" 2>&1 &
-            sleep 1
-          done
+          echo $! > "$GITHUB_WORKSPACE/bootstrap-server.pid"
+          sleep 1
+          if ! kill -0 "$(cat "$GITHUB_WORKSPACE/bootstrap-server.pid")" 2>/dev/null; then
+            cat "$GITHUB_WORKSPACE/bootstrap-server.log"
+            echo "::error::Bootstrap server failed to start."
+            exit 1
+          fi
           TUNNEL_URL=""
           for attempt in $(seq 1 10); do
             ATTEMPT_LOG="cloudflared-attempt-${attempt}.log"
@@ -235,8 +240,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          kill "$(cat bootstrap-server.pid)" 2>/dev/null || true
-          wait "$(cat bootstrap-server.pid)" 2>/dev/null || true
+          kill "$(cat "$RUNNER_TEMP/nova-bootstrap/bootstrap-server.pid")" 2>/dev/null || true
+          wait "$(cat "$RUNNER_TEMP/nova-bootstrap/bootstrap-server.pid")" 2>/dev/null || true
           nohup python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-access-log > nova-server.log 2>&1 &
           echo $! > nova-server.pid
           for attempt in $(seq 1 60); do
