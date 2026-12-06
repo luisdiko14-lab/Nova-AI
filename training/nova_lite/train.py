@@ -83,15 +83,16 @@ def load_tokens(directory):
     files = sorted(directory.rglob("*.txt"))
     if not files:
         raise SystemExit(f"No .txt files found under {directory}. Add approved UTF-8 text first.")
-    raw = bytearray()
+    # Use integer tokens, not bytearray: EOS/BOS IDs (256/257) exceed byte range.
+    raw = []
     for path in files:
         text = path.read_bytes()
         if text.strip():
             raw.extend(text)
             raw.extend((EOS, BOS))
     if len(raw) < 2048:
-        raise SystemExit("Dataset too small: add at least 2,048 bytes of text.")
-    return torch.tensor(list(raw), dtype=torch.long)
+        raise SystemExit(f"Dataset too small: found {len(raw)} tokens; add at least 2,048 bytes of approved text.")
+    return torch.tensor(raw, dtype=torch.long)
 
 
 def batch(data, size, length, device):
