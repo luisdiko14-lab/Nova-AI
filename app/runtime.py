@@ -30,7 +30,7 @@ def _load_text(model_key: str):
         if folder is None:
             return None
         if model_key == "lite":
-            from safetensors.torch import load_file
+            from safetensors.torch import load_model
             from training.nova_lite.train import NOVALite
             config = json.loads((folder / "config.json").read_text(encoding="utf-8"))
             model = NOVALite(
@@ -40,7 +40,7 @@ def _load_text(model_key: str):
                 context=int(config.get("max_sequence_length", 1024)),
             )
             weights = folder / config.get("weights_file", "nova-lite-1-30m.safetensors")
-            model.load_state_dict(load_file(str(weights), device="cpu"))
+            load_model(model, str(weights), device="cpu")
             model.eval()
             _text_cache[model_key] = ("lite", model, None)
         else:
