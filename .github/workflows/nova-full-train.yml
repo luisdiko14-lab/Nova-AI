@@ -162,7 +162,7 @@ jobs:
           PY
           echo "Dataset: Databricks Dolly 15k, CC BY-SA 3.0. Source: https://github.com/databrickslabs/dolly" > training/thinking_data/DATASET_ATTRIBUTION.md
       - name: Restore Thinking checkpoint
-        if: inputs.lite_resume_run_id != ''
+        if: inputs.thinking_resume_run_id != ''
         uses: actions/download-artifact@v4
         with:
           name: nova-thinking-checkpoint
@@ -235,7 +235,7 @@ jobs:
           PY
           echo "Dataset: Databricks Dolly 15k, CC BY-SA 3.0. Source: https://github.com/databrickslabs/dolly" > training/pro_data/DATASET_ATTRIBUTION.md
       - name: Restore Pro checkpoint
-        if: inputs.lite_resume_run_id != ''
+        if: inputs.pro_resume_run_id != ''
         uses: actions/download-artifact@v4
         with:
           name: nova-pro-checkpoint
@@ -283,7 +283,7 @@ jobs:
           cache-dependency-path: requirements-image.txt
       - run: python -m pip install -r requirements-image.txt
       - name: Restore Image checkpoint
-        if: inputs.lite_resume_run_id != ''
+        if: inputs.image_resume_run_id != ''
         uses: actions/download-artifact@v4
         with:
           name: nova-image-checkpoint
