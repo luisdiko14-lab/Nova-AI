@@ -297,25 +297,53 @@ jobs:
           mkdir -p training/image_data
           if [[ -s training/image_data/metadata.jsonl ]] && find training/image_data -type f \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.webp' \) | grep -q .; then
             echo "available=true" >> "$GITHUB_OUTPUT"
-            echo "Image dataset found; training will proceed."
+            echo "Image dataset found."
           else
             echo "available=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::No licensed image dataset found. Image training is skipped safely; add images plus metadata.jsonl to enable it."
+            echo "::notice::NOVA-Image training status: SKIPPED — no image dataset is configured."
           fi
-      - name: Train Image LoRA
-        if: steps.image_data.outputs.available == 'true'
+      - name: Check GPU availability
+        id: image_gpu
         run: |
           set -euo pipefail
-          if ! python -c 'import torch; raise SystemExit(0 if torch.cuda.is_available() else 1)'; then
-            echo "::warning::Image LoRA needs an NVIDIA GPU, which standard GitHub-hosted runners do not provide. This job completed safely without starting an impossible CPU image-training run."
-            exit 0
+          if python -c 'import torch; raise SystemExit(0 if torch.cuda.is_available() else 1)'; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+            echo "NVIDIA GPU detected."
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::NOVA-Image training status: SKIPPED — this runner has no NVIDIA GPU. CPU image training is intentionally not attempted."
           fi
+      - name: Train Image LoRA
+        id: train_image
+        if: steps.image_data.outputs.available == 'true' && steps.image_gpu.outputs.available == 'true'
+        run: |
+          set -euo pipefail
           git clone --depth 1 --branch v0.32.2 https://github.com/huggingface/diffusers.git "$RUNNER_TEMP/diffusers"
           IMAGE_SCRIPT="$RUNNER_TEMP/diffusers/examples/text_to_image/train_text_to_image_lora.py"
           IMAGE_ARGS=(--pretrained_model_name_or_path runwayml/stable-diffusion-v1-5 --train_data_dir training/image_data --image_column image --caption_column text --resolution 512 --train_batch_size 1 --gradient_accumulation_steps 4 --gradient_checkpointing --learning_rate 1e-4 --lr_scheduler constant --lr_warmup_steps 0 --max_train_steps "${{ inputs.image_steps || 2000 }}" --checkpointing_steps 250 --rank 16 --output_dir artifacts/nova-image --report_to none --mixed_precision fp16)
           IMAGE_RESUME=""
           if compgen -G "artifacts/nova-image/checkpoint-*" > /dev/null; then IMAGE_RESUME="$(find artifacts/nova-image -maxdepth 1 -type d -name 'checkpoint-*' | sort -V | tail -n 1)"; fi
           if [[ -n "$IMAGE_RESUME" ]]; then accelerate launch "$IMAGE_SCRIPT" "${IMAGE_ARGS[@]}" --resume_from_checkpoint "$IMAGE_RESUME"; else accelerate launch "$IMAGE_SCRIPT" "${IMAGE_ARGS[@]}"; fi
+      - name: Report Image training result
+        if: always()
+        env:
+          DATASET_AVAILABLE: ${{ steps.image_data.outputs.available }}
+          GPU_AVAILABLE: ${{ steps.image_gpu.outputs.available }}
+          TRAIN_STEP_OUTCOME: ${{ steps.train_image.outcome }}
+        run: |
+          {
+            echo "## NOVA-Image training"
+            if [[ "$DATASET_AVAILABLE" != "true" ]]; then
+              echo "**Status: SKIPPED** — no image dataset was found."
+              echo "Add licensed image files and a matching `metadata.jsonl` to `training/image_data/` to enable training."
+            elif [[ "$GPU_AVAILABLE" != "true" ]]; then
+              echo "**Status: SKIPPED** — this runner has no NVIDIA GPU; image LoRA training requires CUDA."
+            elif [[ "$TRAIN_STEP_OUTCOME" == "success" ]]; then
+              echo "**Status: COMPLETED** — the image training step succeeded."
+            else
+              echo "**Status: FAILED** — inspect the Train Image LoRA step log."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Save Image adapter and checkpoints
         if: always()
         uses: actions/upload-artifact@v4
