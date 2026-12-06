@@ -28,8 +28,23 @@ on:
         type: number
         required: true
         default: 2000
-      resume_run_id:
-        description: "Previous NOVA Full Model Training run ID to resume (optional)"
+      lite_resume_run_id:
+        description: "Previous run ID containing the nova-lite-checkpoint artifact (optional)"
+        type: string
+        required: false
+        default: ""
+      thinking_resume_run_id:
+        description: "Previous run ID containing the nova-thinking-checkpoint artifact (optional)"
+        type: string
+        required: false
+        default: ""
+      pro_resume_run_id:
+        description: "Previous run ID containing the nova-pro-checkpoint artifact (optional)"
+        type: string
+        required: false
+        default: ""
+      image_resume_run_id:
+        description: "Previous run ID containing the nova-image-checkpoint artifact (optional)"
         type: string
         required: false
         default: ""
@@ -76,13 +91,13 @@ jobs:
           printf '%s\n' "Dataset: Tiny Shakespeare, public-domain Shakespeare text." "Source: https://github.com/karpathy/char-rnn/tree/master/data/tinyshakespeare" "Downloaded directly from public GitHub raw content; no account, token, or API key." > training/data/DATASET_ATTRIBUTION.txt
           echo "Verified $(wc -c < training/data/tiny-shakespeare.txt) bytes of public-domain training text."
       - name: Restore Lite checkpoint
-        if: inputs.resume_run_id != ''
+        if: inputs.lite_resume_run_id != ''
         uses: actions/download-artifact@v4
         with:
           name: nova-lite-checkpoint
           path: artifacts/nova-lite
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          run-id: ${{ inputs.resume_run_id }}
+          run-id: ${{ inputs.lite_resume_run_id }}
       - name: Train Lite
         run: |
           set -euo pipefail
@@ -147,13 +162,13 @@ jobs:
           PY
           echo "Dataset: Databricks Dolly 15k, CC BY-SA 3.0. Source: https://github.com/databrickslabs/dolly" > training/thinking_data/DATASET_ATTRIBUTION.md
       - name: Restore Thinking checkpoint
-        if: inputs.resume_run_id != ''
+        if: inputs.lite_resume_run_id != ''
         uses: actions/download-artifact@v4
         with:
           name: nova-thinking-checkpoint
           path: artifacts/nova-thinking
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          run-id: ${{ inputs.resume_run_id }}
+          run-id: ${{ inputs.thinking_resume_run_id }}
       - name: Train Thinking
         run: |
           set -euo pipefail
@@ -220,13 +235,13 @@ jobs:
           PY
           echo "Dataset: Databricks Dolly 15k, CC BY-SA 3.0. Source: https://github.com/databrickslabs/dolly" > training/pro_data/DATASET_ATTRIBUTION.md
       - name: Restore Pro checkpoint
-        if: inputs.resume_run_id != ''
+        if: inputs.lite_resume_run_id != ''
         uses: actions/download-artifact@v4
         with:
           name: nova-pro-checkpoint
           path: artifacts/nova-pro
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          run-id: ${{ inputs.resume_run_id }}
+          run-id: ${{ inputs.pro_resume_run_id }}
       - name: Train Pro
         run: |
           set -euo pipefail
@@ -268,13 +283,13 @@ jobs:
           cache-dependency-path: requirements-image.txt
       - run: python -m pip install -r requirements-image.txt
       - name: Restore Image checkpoint
-        if: inputs.resume_run_id != ''
+        if: inputs.lite_resume_run_id != ''
         uses: actions/download-artifact@v4
         with:
           name: nova-image-checkpoint
           path: artifacts/nova-image
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          run-id: ${{ inputs.resume_run_id }}
+          run-id: ${{ inputs.image_resume_run_id }}
       - name: Check optional image dataset
         id: image_data
         run: |
