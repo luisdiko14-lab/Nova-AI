@@ -1,5 +1,5 @@
 from __future__ import annotations
-import argparse, json, os
+import argparse, json
 from pathlib import Path
 import torch
 from datasets import Dataset
@@ -36,12 +36,11 @@ def main():
     a.output_dir.mkdir(parents=True, exist_ok=True)
     bf16 = torch.cuda.is_bf16_supported()
     dtype = torch.bfloat16 if bf16 else torch.float16
-    token = os.getenv("HF_TOKEN") or None
-    tokenizer = AutoTokenizer.from_pretrained(a.model_id, token=token, use_fast=True)
+    tokenizer = AutoTokenizer.from_pretrained(a.model_id, use_fast=True)
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
     qconfig = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=dtype, bnb_4bit_use_double_quant=True)
-    model = AutoModelForCausalLM.from_pretrained(a.model_id, token=token, quantization_config=qconfig, device_map="auto", torch_dtype=dtype)
+    model = AutoModelForCausalLM.from_pretrained(a.model_id, quantization_config=qconfig, device_map="auto", torch_dtype=dtype)
     model.config.use_cache = False
     model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=True)
     model = get_peft_model(model, LoraConfig(r=a.lora_rank, lora_alpha=a.lora_rank*2, lora_dropout=0.05, bias="none", task_type="CAUSAL_LM", target_modules=["q_proj","k_proj","v_proj","o_proj","gate_proj","up_proj","down_proj"]))
