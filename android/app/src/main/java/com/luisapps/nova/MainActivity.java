@@ -2,7 +2,7 @@ package com.luisapps.nova;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.app.NotificationChannel;
+import android.app.NotificationChannel;\nimport android.app.Notification;\nimport android.app.PendingIntent;
 import android.app.NotificationManager;
 import android.content.Context;
 import android.content.Intent;
@@ -143,7 +143,7 @@ public class MainActivity extends Activity {
         android.util.Log.i("NOVA", line);
     }
 
-    private void createChannels() {
+    private void postNotice(String channel, String title, String message, int id) {\n        NotificationManager nm=(NotificationManager)getSystemService(NOTIFICATION_SERVICE);\n        Intent launch=new Intent(this, MainActivity.class);\n        PendingIntent pi=PendingIntent.getActivity(this, id, launch, PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT>=23 ? PendingIntent.FLAG_IMMUTABLE : 0));\n        Notification.Builder b=Build.VERSION.SDK_INT>=26 ? new Notification.Builder(this, channel) : new Notification.Builder(this);\n        b.setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle(title).setContentText(message==null ? "NOVA event" : message).setStyle(new Notification.BigTextStyle().bigText(message)).setContentIntent(pi).setAutoCancel(true);\n        nm.notify(id,b.build());\n    }\n\n    private void createChannels() {
         if (Build.VERSION.SDK_INT >= 26) {
             NotificationManager nm = getSystemService(NotificationManager.class);
             nm.createNotificationChannel(new NotificationChannel("nova_errors","Errors",NotificationManager.IMPORTANCE_HIGH));
@@ -195,14 +195,14 @@ public class MainActivity extends Activity {
             try {
                 getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 inspectZip(uri);
-            } catch (Exception e) { Toast.makeText(this, "Could not read model ZIP: " + e.getMessage(), Toast.LENGTH_LONG).show(); addLog("ERROR importing model ZIP: " + e); }
+            } catch (Exception e) { Toast.makeText(this, "Could not read model ZIP: " + e.getMessage(), Toast.LENGTH_LONG).show(); addLog("ERROR importing model ZIP: " + e); postNotice("nova_errors", "Model import failed", e.getMessage(), 201); }
         }
     }
 
     private void inspectZip(Uri uri) throws Exception {
         boolean gguf=false, safe=false, torch=false, onnx=false;
         int entries=0;
-        try (InputStream raw=getContentResolver().openInputStream(uri); ZipInputStream zip=new ZipInputStream(new BufferedInputStream(raw))) {
+        File modelDir = new File(getFilesDir(), "models");\n        if (!modelDir.exists() && !modelDir.mkdirs()) throw new IOException("Cannot create model directory");\n        File savedZip = new File(modelDir, "imported-model.zip");\n        try (InputStream source=getContentResolver().openInputStream(uri); OutputStream dest=new FileOutputStream(savedZip)) {\n            byte[] buffer=new byte[1024*1024]; int n; long total=0;\n            while ((n=source.read(buffer))!=-1) { total+=n; if(total>1500L*1024*1024) throw new IOException("ZIP exceeds 1.5 GB import limit"); dest.write(buffer,0,n); }\n        }\n        try (InputStream raw=new FileInputStream(savedZip); ZipInputStream zip=new ZipInputStream(new BufferedInputStream(raw))) {
             ZipEntry entry;
             while ((entry=zip.getNextEntry()) != null) {
                 if (entry.isDirectory()) continue;
@@ -220,9 +220,9 @@ public class MainActivity extends Activity {
         if (torch) types.append("PyTorch ");
         if (onnx) types.append("ONNX ");
         if (types.length()==0) types.append("Unknown");
-        lastImport="ZIP inspected · "+entries+" files · "+types.toString().trim();
+        lastImport="Saved locally · "+savedZip.getAbsolutePath()+" · "+entries+" files · "+types.toString().trim();
         modelText.setText(lastImport);
-        addLog("Model ZIP inspected: "+types.toString().trim());
+        addLog("Model ZIP inspected: "+types.toString().trim());\n        postNotice("nova_debug", "Model package inspected", lastImport, 202);
         String message=gguf ? "GGUF detected. Package recognized; local inference requires the NOVA native inference engine." :
             "Detected: "+types+". This format is identified, but not yet enabled for local inference.";
         new AlertDialog.Builder(this).setTitle("Model package inspected").setMessage(message).setPositiveButton("OK",null).show();
