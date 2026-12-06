@@ -12,6 +12,8 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
+      - name: Initialize SHA-256 Git workspace
+        run: git init --object-format=sha256 "$GITHUB_WORKSPACE"
       - uses: actions/checkout@v4
         with:
           ref: main
