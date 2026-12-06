@@ -44,6 +44,8 @@ jobs:
     name: NOVA-Lite-1 · short from-scratch training
     runs-on: ubuntu-latest
     timeout-minutes: 350
+    env:
+      PYTHONUNBUFFERED: "1"
     steps:
       - name: Download source snapshot
         run: |
@@ -56,7 +58,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: python -m pip install --no-cache-dir numpy -r requirements-training.txt
+          cache: pip
+          cache-dependency-path: .github/workflows/nova-full-train.yml
+      - run: python -m pip install numpy -r requirements-training.txt
       - name: Download public-domain Lite training corpus (no account or token)
         run: |
           set -euo pipefail
@@ -100,6 +104,8 @@ jobs:
     name: NOVA-Thinking-1 · long reasoning fine-tuning
     runs-on: ubuntu-latest
     timeout-minutes: 360
+    env:
+      PYTHONUNBUFFERED: "1"
     steps:
       - name: Download source snapshot
         run: |
@@ -112,7 +118,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: python -m pip install --no-cache-dir "torch>=2.3" "transformers>=4.53,<5" "datasets>=3" "accelerate>=1" "peft>=0.13" "bitsandbytes>=0.44" "safetensors>=0.4"
+          cache: pip
+          cache-dependency-path: .github/workflows/nova-full-train.yml
+      - run: python -m pip install "torch>=2.3" "transformers>=4.53,<5" "datasets>=3" "accelerate>=1" "peft>=0.13" "bitsandbytes>=0.44" "safetensors>=0.4"
       - name: Download public instruction dataset (no account or token)
         run: |
           set -euo pipefail
@@ -169,6 +177,8 @@ jobs:
     name: NOVA-Pro-1 · extended general model fine-tuning
     runs-on: ubuntu-latest
     timeout-minutes: 360
+    env:
+      PYTHONUNBUFFERED: "1"
     steps:
       - name: Download source snapshot
         run: |
@@ -181,7 +191,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: python -m pip install --no-cache-dir "torch>=2.3" "transformers>=4.53,<5" "datasets>=3" "accelerate>=1" "peft>=0.13" "bitsandbytes>=0.44" "safetensors>=0.4"
+          cache: pip
+          cache-dependency-path: .github/workflows/nova-full-train.yml
+      - run: python -m pip install "torch>=2.3" "transformers>=4.53,<5" "datasets>=3" "accelerate>=1" "peft>=0.13" "bitsandbytes>=0.44" "safetensors>=0.4"
       - name: Download public instruction dataset (no account or token)
         run: |
           set -euo pipefail
@@ -238,6 +250,8 @@ jobs:
     name: NOVA-Image-1-Lite-1B · image LoRA training
     runs-on: ubuntu-latest
     timeout-minutes: 360
+    env:
+      PYTHONUNBUFFERED: "1"
     steps:
       - name: Download source snapshot
         run: |
@@ -250,7 +264,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: python -m pip install --no-cache-dir "torch>=2.3" "diffusers[torch]>=0.32" "transformers>=4.46" "accelerate>=1" "peft>=0.13" "datasets>=3" "bitsandbytes>=0.44" "safetensors>=0.4"
+          cache: pip
+          cache-dependency-path: .github/workflows/nova-full-train.yml
+      - run: python -m pip install "torch>=2.3" "diffusers[torch]>=0.32" "transformers>=4.46" "accelerate>=1" "peft>=0.13" "datasets>=3" "bitsandbytes>=0.44" "safetensors>=0.4"
       - name: Restore Image checkpoint
         if: inputs.resume_run_id != ''
         uses: actions/download-artifact@v4
