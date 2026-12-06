@@ -23,6 +23,8 @@ jobs:
       HF_IMAGE_PROVIDER: ${{ vars.HF_IMAGE_PROVIDER || 'auto' }}
       SESSION_MINUTES: ${{ inputs.session_minutes || 60 }}
     steps:
+      - name: Initialize SHA-256 Git workspace
+        run: git init --object-format=sha256 "$GITHUB_WORKSPACE"
       - uses: actions/checkout@v4
         with:
           ref: main
