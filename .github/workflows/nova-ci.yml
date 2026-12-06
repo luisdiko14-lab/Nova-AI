@@ -12,11 +12,18 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - name: Initialize SHA-256 Git workspace
-        run: git init --object-format=sha256 "$GITHUB_WORKSPACE"
-      - uses: actions/checkout@v4
-        with:
-          ref: main
+      - name: Download source snapshot
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 --retry-delay 2 \
+            "https://api.github.com/repos/luisdiko14-lab/Nova-AI/zipball/main" \
+            --output "$RUNNER_TEMP/nova-source.zip"
+          mkdir -p "$RUNNER_TEMP/nova-source"
+          unzip -q "$RUNNER_TEMP/nova-source.zip" -d "$RUNNER_TEMP/nova-source"
+          SOURCE_DIR="$(find "$RUNNER_TEMP/nova-source" -mindepth 1 -maxdepth 1 -type d -print -quit)"
+          test -n "$SOURCE_DIR"
+          cp -a "$SOURCE_DIR"/. "$GITHUB_WORKSPACE"/
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
