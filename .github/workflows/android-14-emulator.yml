@@ -31,6 +31,11 @@ on:
         required: true
         default: "swiftshader_indirect"
         options: ["swiftshader_indirect", "auto"]
+      apk_download_url:
+        description: "Optional direct HTTPS URL for NOVA APK; downloads, installs and launches it with ADB"
+        type: string
+        required: false
+        default: ""
       session_minutes:
         description: How long to keep this temporary session alive
         type: choice
@@ -58,6 +63,7 @@ jobs:
           RAM_MB: ${{ inputs.ram_mb || '6144' }}
           CPU_CORES: ${{ inputs.cpu_cores || '2' }}
           RESOLUTION: ${{ inputs.resolution || '720x1280x320' }}
+          APK_DOWNLOAD_URL: ${{ inputs.apk_download_url }}
           SESSION_MINUTES: ${{ inputs.session_minutes || '60' }}
         run: |
           set -euo pipefail
@@ -263,6 +269,42 @@ jobs:
           fi
           adb shell settings put system accelerometer_rotation 0 || true
           echo "Android 14 API 34 boot verified: sys.boot_completed=1"
+      - name: Download and install NOVA APK with ADB
+        if: ${{ inputs.apk_download_url != '' }}
+        shell: bash
+        env:
+          APK_DOWNLOAD_URL: ${{ inputs.apk_download_url }}
+        run: |
+          set -euo pipefail
+          python - "${APK_DOWNLOAD_URL}" <<'PY'
+          import sys
+          from urllib.parse import urlparse
+          u = urlparse(sys.argv[1])
+          if u.scheme != "https" or not u.netloc:
+              raise SystemExit("apk_download_url must be a direct HTTPS download URL")
+          PY
+          APK_PATH="$RUNNER_TEMP/NOVA-AI.apk"
+          echo "Downloading NOVA APK..."
+          curl --fail --location --show-error --retry 4 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 600 "$APK_DOWNLOAD_URL" -o "$APK_PATH"
+          test -s "$APK_PATH"
+          file "$APK_PATH"
+          sha256sum "$APK_PATH" | tee "$RUNNER_TEMP/nova-apk-sha256.txt"
+          AAPT="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -1)"
+          [[ -x "$AAPT" ]] || { echo "Android aapt tool not found"; exit 1; }
+          PACKAGE="$("$AAPT" dump badging "$APK_PATH" | sed -n "s/^package: name='\\([^']*\\)'.*/\\1/p" | head -1)"
+          [[ -n "$PACKAGE" ]] || { echo "Could not read Android package name from APK"; exit 1; }
+          echo "Installing package: $PACKAGE"
+          adb install -r "$APK_PATH"
+          adb shell monkey -p "$PACKAGE" -c android.intent.category.LAUNCHER 1
+          sleep 8
+          adb shell dumpsys activity activities | grep -E "mResumedActivity|topResumedActivity" || true
+          echo "NOVA APK installed and launch intent sent successfully."
+          {
+            echo "## NOVA APK installed"
+            echo ""
+            echo "- Package: `$PACKAGE`"
+            echo "- SHA-256: `$(cut -d' ' -f1 "$RUNNER_TEMP/nova-apk-sha256.txt")`"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Start noVNC browser gateway
         shell: bash
         run: |
