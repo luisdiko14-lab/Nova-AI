@@ -1,0 +1,101 @@
+name: Build NOVA Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      server_url:
+        description: "Optional NOVA server URL to preconfigure in the app (can also be entered on first launch)"
+        type: string
+        required: false
+        default: ""
+  push:
+    branches: [main]
+    paths:
+      - "android/**"
+      - ".github/workflows/build-android-apk.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nova-android-apk-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-apk:
+    name: Build NOVA APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Validate build inputs
+        shell: bash
+        env:
+          SERVER_URL: ${{ inputs.server_url }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${SERVER_URL:-}" ]]; then
+            python - "${SERVER_URL}" <<'PY'
+          import sys
+          from urllib.parse import urlparse
+          u = urlparse(sys.argv[1])
+          if u.scheme not in ("https", "http") or not u.netloc:
+              raise SystemExit("server_url must be a complete HTTPS/HTTP URL")
+          PY
+          fi
+          echo "APK will ask for the NOVA server URL at first launch if no URL was supplied."
+
+      - name: Build debug APK
+        shell: bash
+        env:
+          SERVER_URL: ${{ inputs.server_url }}
+        run: |
+          set -euo pipefail
+          cd android
+          gradle --no-daemon --stacktrace :app:assembleDebug -PnovaServerUrl="${SERVER_URL:-}"
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK"
+          mkdir -p ../dist
+          cp "$APK" ../dist/NOVA-AI.apk
+          cd ..
+          sha256sum dist/NOVA-AI.apk | tee dist/SHA256SUMS.txt
+          echo "APK_SIZE=$(du -h dist/NOVA-AI.apk | cut -f1)" >> "$GITHUB_ENV"
+
+      - name: Upload installable APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: NOVA-AI-Android-APK
+          path: |
+            dist/NOVA-AI.apk
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Build summary
+        run: |
+          {
+            echo "## NOVA Android APK"
+            echo ""
+            echo "- Artifact: **NOVA-AI-Android-APK**"
+            echo "- APK size: **$APK_SIZE**"
+            echo "- Package: `com.luisapps.nova`"
+            echo "- Android minimum: **6.0 (API 23)**"
+            echo ""
+            echo "Download the artifact from this workflow run. Supply a direct HTTPS APK URL to the Android 14 emulator workflow to install and launch it with ADB."
+          } >> "$GITHUB_STEP_SUMMARY"
