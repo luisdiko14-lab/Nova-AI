@@ -66,8 +66,83 @@ jobs:
           python-version: "3.11"
           cache: pip
           cache-dependency-path: requirements.txt
+      - name: Install cloudflared early
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 10 --retry-all-errors --retry-delay 3 \
+            https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 \
+            --output /tmp/cloudflared
+          sudo install -m 0755 /tmp/cloudflared /usr/local/bin/cloudflared
+          cloudflared --version
+      - name: Start early Quick Tunnel with 10 retries
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Keep the tunnel attached to a local bootstrap server while model files and
+          # Python dependencies are prepared. The same port is handed to NOVA later.
+          nohup python -m http.server 8000 --bind 127.0.0.1 > bootstrap-server.log 2>&1 &
+          echo $! > bootstrap-server.pid
+          for attempt in $(seq 1 20); do
+            if curl --silent --fail http://127.0.0.1:8000/ >/dev/null; then break; fi
+            sleep 1
+          done
+          TUNNEL_URL=""
+          for attempt in $(seq 1 10); do
+            ATTEMPT_LOG="cloudflared-attempt-${attempt}.log"
+            echo "Cloudflare Quick Tunnel attempt ${attempt}/10"
+            cloudflared tunnel --url http://127.0.0.1:8000 --no-autoupdate --loglevel info > "$ATTEMPT_LOG" 2>&1 &
+            TUNNEL_PID=$!
+            echo "$TUNNEL_PID" > cloudflared.pid
+            for check in $(seq 1 20); do
+              TUNNEL_URL="$(grep -Eo 'https://[a-zA-Z0-9-]+\\.trycloudflare\\.com' "$ATTEMPT_LOG" | head -n 1 || true)"
+              if [[ -n "$TUNNEL_URL" ]]; then break; fi
+              if ! kill -0 "$TUNNEL_PID" 2>/dev/null; then break; fi
+              sleep 1
+            done
+            if [[ -n "$TUNNEL_URL" ]] && kill -0 "$TUNNEL_PID" 2>/dev/null; then
+              cp "$ATTEMPT_LOG" cloudflared.log
+              echo "Cloudflare tunnel established on attempt ${attempt}: $TUNNEL_URL"
+              break
+            fi
+            kill "$TUNNEL_PID" 2>/dev/null || true
+            wait "$TUNNEL_PID" 2>/dev/null || true
+            cat "$ATTEMPT_LOG" || true
+            if (( attempt < 10 )); then
+              BACKOFF=$(( attempt * 5 ))
+              (( BACKOFF > 45 )) && BACKOFF=45
+              echo "Quick Tunnel failed; retrying in ${BACKOFF}s..."
+              sleep "$BACKOFF"
+            fi
+          done
+          if [[ -z "$TUNNEL_URL" ]]; then
+            echo "::error::Cloudflare Quick Tunnel failed after 10 attempts."
+            exit 1
+          fi
+          echo "NOVA_TUNNEL_URL=$TUNNEL_URL" >> "$GITHUB_ENV"
+          {
+            echo "## NOVA early web URL"
+            echo ""
+            echo "Open: $NOVA_TUNNEL_URL"
+            echo ""
+            echo "Tunnel is online while NOVA dependencies and trained ZIPs are prepared. The page will become NOVA when startup completes."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "NOVA early tunnel URL: $TUNNEL_URL"
       - name: Install web dependencies
         run: python -m pip install --disable-pip-version-check -r requirements.txt -r requirements-inference.txt
+      - name: Create trained-model cache key
+        id: model-cache-key
+        shell: bash
+        run: |
+          set -euo pipefail
+          KEY="$(printf '%s' "$LITE_MODEL_ZIP_URL|$THINKING_MODEL_ZIP_URL|$PRO_MODEL_ZIP_URL|$IMAGE_MODEL_ZIP_URL" | sha256sum | cut -d' ' -f1)"
+          echo "key=$KEY" >> "$GITHUB_OUTPUT"
+      - name: Restore trained model cache
+        id: model-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: trained-models
+          key: nova-trained-models-${{ runner.os }}-${{ steps.model-cache-key.outputs.key }}
       - name: Download and prepare trained model ZIPs
         shell: bash
         run: |
@@ -84,53 +159,61 @@ jobs:
           }
           root = pathlib.Path("trained-models")
           root.mkdir(exist_ok=True)
+          required = {
+              "lite": ["config.json", "nova-lite-1-30m.safetensors"],
+              "thinking": ["nova-training-config.json", "final-adapter/adapter_config.json"],
+              "pro": ["nova-training-config.json", "final-adapter/adapter_config.json"],
+              "image": ["pytorch_lora_weights.safetensors"],
+          }
           summary = []
           for name, url in models.items():
               if not url:
                   summary.append(f"- {name}: no ZIP supplied; preview fallback remains enabled")
                   continue
-              parsed = urlparse(url)
-              if parsed.scheme != "https" or not parsed.netloc:
-                  raise SystemExit(f"{name}: model ZIP URL must be an HTTPS URL")
-              archive = pathlib.Path(os.environ["RUNNER_TEMP"]) / f"nova-{name}.zip"
-              headers = {"User-Agent": "NOVA-Model-Loader/1.0"}
-              if parsed.hostname in {"github.com", "api.github.com"} and os.environ.get("GITHUB_TOKEN"):
-                  headers["Authorization"] = "Bearer " + os.environ["GITHUB_TOKEN"]
-              request = urllib.request.Request(url, headers=headers)
-              with urllib.request.urlopen(request, timeout=180) as response, archive.open("wb") as out:
-                  while chunk := response.read(1024 * 1024):
-                      out.write(chunk)
               target = (root / name).resolve()
               target.mkdir(parents=True, exist_ok=True)
-              with zipfile.ZipFile(archive) as zf:
-                  for member in zf.infolist():
-                      destination = (target / member.filename).resolve()
-                      if target not in destination.parents and destination != target:
-                          raise SystemExit(f"{name}: ZIP contains an unsafe path: {member.filename}")
-                  zf.extractall(target)
-              # Flatten the common GitHub artifact wrapper directory.
-              children = list(target.iterdir())
-              if len(children) == 1 and children[0].is_dir():
-                  nested = children[0]
-                  for item in list(nested.iterdir()):
-                      item.rename(target / item.name)
-                  nested.rmdir()
-              required = {
-                  "lite": ["config.json", "nova-lite-1-30m.safetensors"],
-                  "thinking": ["nova-training-config.json", "final-adapter/adapter_config.json"],
-                  "pro": ["nova-training-config.json", "final-adapter/adapter_config.json"],
-                  "image": ["pytorch_lora_weights.safetensors"],
-              }[name]
-              missing = [item for item in required if not (target / item).is_file()]
-              if missing:
-                  raise SystemExit(f"{name}: ZIP is missing required trained model files: {', '.join(missing)}")
+              if all((target / item).is_file() for item in required[name]):
+                  summary.append(f"- {name}: restored from cache; validated")
+              else:
+                  parsed = urlparse(url)
+                  if parsed.scheme != "https" or not parsed.netloc:
+                      raise SystemExit(f"{name}: model ZIP URL must be an HTTPS URL")
+                  archive = pathlib.Path(os.environ["RUNNER_TEMP"]) / f"nova-{name}.zip"
+                  headers = {"User-Agent": "NOVA-Model-Loader/1.0"}
+                  if parsed.hostname in {"github.com", "api.github.com"} and os.environ.get("GITHUB_TOKEN"):
+                      headers["Authorization"] = "Bearer " + os.environ["GITHUB_TOKEN"]
+                  request = urllib.request.Request(url, headers=headers)
+                  with urllib.request.urlopen(request, timeout=240) as response, archive.open("wb") as out:
+                      while chunk := response.read(1024 * 1024):
+                          out.write(chunk)
+                  with zipfile.ZipFile(archive) as zf:
+                      for member in zf.infolist():
+                          destination = (target / member.filename).resolve()
+                          if target not in destination.parents and destination != target:
+                              raise SystemExit(f"{name}: ZIP contains an unsafe path: {member.filename}")
+                      zf.extractall(target)
+                  children = list(target.iterdir())
+                  if len(children) == 1 and children[0].is_dir():
+                      nested = children[0]
+                      for item in list(nested.iterdir()):
+                          item.rename(target / item.name)
+                      nested.rmdir()
+                  missing = [item for item in required[name] if not (target / item).is_file()]
+                  if missing:
+                      raise SystemExit(f"{name}: ZIP is missing required trained model files: {', '.join(missing)}")
+                  summary.append(f"- {name}: downloaded and validated")
               env_name = f"NOVA_{name.upper()}_MODEL_DIR"
               with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
-                  env.write(f"{env_name}={target}\n")
-              summary.append(f"- {name}: downloaded and validated")
+                  env.write(f"{env_name}={target}\\n")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary_file:
               summary_file.write("## Trained model ZIPs\\n" + "\\n".join(summary) + "\\n")
           PY
+      - name: Save trained model cache
+        if: success() && steps.model-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: trained-models
+          key: nova-trained-models-${{ runner.os }}-${{ steps.model-cache-key.outputs.key }}
       - name: Generate temporary access code
         shell: bash
         run: |
@@ -148,15 +231,17 @@ jobs:
             echo ""
             echo "Keep this code private. Anyone with the URL and code can use this session."
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Start NOVA server before tunnel
+      - name: Replace bootstrap page with NOVA server
         shell: bash
         run: |
           set -euo pipefail
+          kill "$(cat bootstrap-server.pid)" 2>/dev/null || true
+          wait "$(cat bootstrap-server.pid)" 2>/dev/null || true
           nohup python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-access-log > nova-server.log 2>&1 &
           echo $! > nova-server.pid
-          for attempt in $(seq 1 40); do
+          for attempt in $(seq 1 60); do
             if curl --fail --silent http://127.0.0.1:8000/api/health > /dev/null; then
-              echo "NOVA web server is healthy before tunnel startup."
+              echo "NOVA server is healthy through the already-established Cloudflare tunnel."
               exit 0
             fi
             if ! kill -0 "$(cat nova-server.pid)" 2>/dev/null; then cat nova-server.log; exit 1; fi
@@ -165,46 +250,6 @@ jobs:
           cat nova-server.log
           echo "::error::NOVA server health check timed out."
           exit 1
-      - name: Install cloudflared
-        shell: bash
-        run: |
-          set -euo pipefail
-          curl --fail --location --retry 3 --retry-delay 2 \
-            https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 \
-            --output /tmp/cloudflared
-          sudo install -m 0755 /tmp/cloudflared /usr/local/bin/cloudflared
-          cloudflared --version
-      - name: Start Quick Tunnel and publish URL
-        shell: bash
-        run: |
-          set -euo pipefail
-          cloudflared tunnel --url http://127.0.0.1:8000 --no-autoupdate --loglevel info > cloudflared.log 2>&1 &
-          echo $! > cloudflared.pid
-          TUNNEL_URL=""
-          for attempt in $(seq 1 60); do
-            TUNNEL_URL="$(grep -Eo 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' cloudflared.log | head -n 1 || true)"
-            if [[ -n "$TUNNEL_URL" ]]; then break; fi
-            if ! kill -0 "$(cat cloudflared.pid)" 2>/dev/null; then cat cloudflared.log; exit 1; fi
-            sleep 2
-          done
-          if [[ -z "$TUNNEL_URL" ]]; then cat cloudflared.log; echo "::error::No Quick Tunnel URL found."; exit 1; fi
-          {
-            echo ""
-            echo "## NOVA web preview"
-            echo ""
-            echo "Open: $TUNNEL_URL"
-            echo ""
-            echo "Session duration: $SESSION_MINUTES minutes"
-            echo ""
-            echo "The server started before cloudflared. Cancel this workflow to stop early."
-            echo ""
-            if [[ -z "$HF_TOKEN" ]]; then
-              echo "HF_TOKEN is not configured. Dashboard/status work; hosted chat and image requests show a setup message."
-            else
-              echo "HF_TOKEN is set. Live inference still depends on provider/model availability and account quota."
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
-          echo "NOVA preview URL: $TUNNEL_URL"
       - name: Keep preview online until timeout or cancellation
         shell: bash
         run: |
