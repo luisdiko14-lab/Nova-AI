@@ -31,6 +31,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   cloud-test:
@@ -46,6 +47,7 @@ jobs:
       THINKING_MODEL_ZIP_URL: ${{ inputs.thinking_model_zip_url }}
       PRO_MODEL_ZIP_URL: ${{ inputs.pro_model_zip_url }}
       IMAGE_MODEL_ZIP_URL: ${{ inputs.image_model_zip_url }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - name: Download source snapshot
         shell: bash
@@ -65,7 +67,7 @@ jobs:
           cache: pip
           cache-dependency-path: requirements.txt
       - name: Install web dependencies
-        run: python -m pip install --disable-pip-version-check -r requirements.txt
+        run: python -m pip install --disable-pip-version-check -r requirements.txt -r requirements-inference.txt
       - name: Download and prepare trained model ZIPs
         shell: bash
         run: |
@@ -91,7 +93,10 @@ jobs:
               if parsed.scheme != "https" or not parsed.netloc:
                   raise SystemExit(f"{name}: model ZIP URL must be an HTTPS URL")
               archive = pathlib.Path(os.environ["RUNNER_TEMP"]) / f"nova-{name}.zip"
-              request = urllib.request.Request(url, headers={"User-Agent": "NOVA-Model-Loader/1.0"})
+              headers = {"User-Agent": "NOVA-Model-Loader/1.0"}
+              if parsed.hostname in {"github.com", "api.github.com"} and os.environ.get("GITHUB_TOKEN"):
+                  headers["Authorization"] = "Bearer " + os.environ["GITHUB_TOKEN"]
+              request = urllib.request.Request(url, headers=headers)
               with urllib.request.urlopen(request, timeout=180) as response, archive.open("wb") as out:
                   while chunk := response.read(1024 * 1024):
                       out.write(chunk)
