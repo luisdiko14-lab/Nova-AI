@@ -30,7 +30,7 @@ async function directProviderChat(messages){
   const body={contents,generationConfig:{maxOutputTokens:1024,temperature:.7}};
   if(thinking)body.generationConfig.thinkingConfig={thinkingBudget:8192};
   if(search)body.tools=[{google_search:{}}];
-  const response=await fetch("https://generativelanguage.googleapis.com/v1beta/models/"+encodeURIComponent(model)+":generateContent?key="+encodeURIComponent(key),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+  const response=await fetch("https://generativelanguage.googleapis.com/v1beta/models/"+encodeURIComponent(model)+":generateContent",{method:"POST",headers:{"Content-Type":"application/json","x-goog-api-key":key},body:JSON.stringify(body)});
   const data=await response.json();if(!response.ok)throw new Error(data.error?.message||"Gemini request failed ("+response.status+")");
   const answer=(data.candidates?.[0]?.content?.parts||[]).filter(x=>x.text).map(x=>x.text).join("\n").trim();
   const sources=(data.candidates?.[0]?.groundingMetadata?.groundingChunks||[]).map(x=>x.web?.uri).filter(Boolean);
