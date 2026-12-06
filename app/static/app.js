@@ -52,6 +52,7 @@ async function start(){try{const h=await fetch("/api/health").then(r=>r.json());
 $("#accessForm").addEventListener("submit",async e=>{e.preventDefault();accessCode=$("#accessInput").value;try{await api("/api/models");sessionStorage.setItem("novaAccessCode",accessCode);$("#accessOverlay").classList.add("hidden");$("#accessError").textContent="";await load()}catch(err){$("#accessError").textContent=err.message}});
 $$("[data-view]").forEach(b=>b.addEventListener("click",()=>view(b.dataset.view)));
 $$("[data-pick-model]").forEach(b=>b.addEventListener("click",()=>{choose(b.dataset.pickModel);view("chat")}));
+// Model, status, and provider controls.
 $("#modelSelect").addEventListener("change",e=>choose(e.target.value));$("#refreshStatus").addEventListener("click",load);
 $("#providerSelect").addEventListener("change",()=>{refreshProviderModels();$("#providerKey").value=providerKeys[$("#providerSelect").value]||""});
 $("#providerKey").addEventListener("input",e=>{const p=$("#providerSelect").value;if(e.target.value)providerKeys[p]=e.target.value;else delete providerKeys[p]});
