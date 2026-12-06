@@ -8,6 +8,26 @@ on:
         type: number
         required: true
         default: 60
+      lite_model_zip_url:
+        description: "NOVA-Lite trained model ZIP URL (optional)"
+        type: string
+        required: false
+        default: ""
+      thinking_model_zip_url:
+        description: "NOVA-Thinking trained adapter ZIP URL (optional)"
+        type: string
+        required: false
+        default: ""
+      pro_model_zip_url:
+        description: "NOVA-Pro trained adapter ZIP URL (optional)"
+        type: string
+        required: false
+        default: ""
+      image_model_zip_url:
+        description: "NOVA-Image trained LoRA ZIP URL (optional)"
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -22,6 +42,10 @@ jobs:
       HF_PROVIDER: ${{ vars.HF_PROVIDER || 'auto' }}
       HF_IMAGE_PROVIDER: ${{ vars.HF_IMAGE_PROVIDER || 'auto' }}
       SESSION_MINUTES: ${{ inputs.session_minutes || 60 }}
+      LITE_MODEL_ZIP_URL: ${{ inputs.lite_model_zip_url }}
+      THINKING_MODEL_ZIP_URL: ${{ inputs.thinking_model_zip_url }}
+      PRO_MODEL_ZIP_URL: ${{ inputs.pro_model_zip_url }}
+      IMAGE_MODEL_ZIP_URL: ${{ inputs.image_model_zip_url }}
     steps:
       - name: Download source snapshot
         shell: bash
@@ -42,6 +66,66 @@ jobs:
           cache-dependency-path: requirements.txt
       - name: Install web dependencies
         run: python -m pip install --disable-pip-version-check -r requirements.txt
+      - name: Download and prepare trained model ZIPs
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os, pathlib, urllib.request, zipfile
+          from urllib.parse import urlparse
+
+          models = {
+              "lite": os.environ.get("LITE_MODEL_ZIP_URL", "").strip(),
+              "thinking": os.environ.get("THINKING_MODEL_ZIP_URL", "").strip(),
+              "pro": os.environ.get("PRO_MODEL_ZIP_URL", "").strip(),
+              "image": os.environ.get("IMAGE_MODEL_ZIP_URL", "").strip(),
+          }
+          root = pathlib.Path("trained-models")
+          root.mkdir(exist_ok=True)
+          summary = []
+          for name, url in models.items():
+              if not url:
+                  summary.append(f"- {name}: no ZIP supplied; preview fallback remains enabled")
+                  continue
+              parsed = urlparse(url)
+              if parsed.scheme != "https" or not parsed.netloc:
+                  raise SystemExit(f"{name}: model ZIP URL must be an HTTPS URL")
+              archive = pathlib.Path(os.environ["RUNNER_TEMP"]) / f"nova-{name}.zip"
+              request = urllib.request.Request(url, headers={"User-Agent": "NOVA-Model-Loader/1.0"})
+              with urllib.request.urlopen(request, timeout=180) as response, archive.open("wb") as out:
+                  while chunk := response.read(1024 * 1024):
+                      out.write(chunk)
+              target = (root / name).resolve()
+              target.mkdir(parents=True, exist_ok=True)
+              with zipfile.ZipFile(archive) as zf:
+                  for member in zf.infolist():
+                      destination = (target / member.filename).resolve()
+                      if target not in destination.parents and destination != target:
+                          raise SystemExit(f"{name}: ZIP contains an unsafe path: {member.filename}")
+                  zf.extractall(target)
+              # Flatten the common GitHub artifact wrapper directory.
+              children = list(target.iterdir())
+              if len(children) == 1 and children[0].is_dir():
+                  nested = children[0]
+                  for item in list(nested.iterdir()):
+                      item.rename(target / item.name)
+                  nested.rmdir()
+              required = {
+                  "lite": ["config.json", "nova-lite-1-30m.safetensors"],
+                  "thinking": ["nova-training-config.json", "final-adapter/adapter_config.json"],
+                  "pro": ["nova-training-config.json", "final-adapter/adapter_config.json"],
+                  "image": ["pytorch_lora_weights.safetensors"],
+              }[name]
+              missing = [item for item in required if not (target / item).is_file()]
+              if missing:
+                  raise SystemExit(f"{name}: ZIP is missing required trained model files: {', '.join(missing)}")
+              env_name = f"NOVA_{name.upper()}_MODEL_DIR"
+              with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+                  env.write(f"{env_name}={target}\n")
+              summary.append(f"- {name}: downloaded and validated")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary_file:
+              summary_file.write("## Trained model ZIPs\\n" + "\\n".join(summary) + "\\n")
+          PY
       - name: Generate temporary access code
         shell: bash
         run: |
