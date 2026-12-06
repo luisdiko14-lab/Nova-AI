@@ -131,6 +131,8 @@ def main():
     parser.add_argument("--eval-interval", type=int, default=100)
     parser.add_argument("--eval-batches", type=int, default=10)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--save-interval", type=int, default=25)
+    parser.add_argument("--resume-checkpoint", type=Path, default=None)
     args = parser.parse_args()
     if args.steps < 1 or args.batch_size < 1 or args.sequence_length < 8:
         raise SystemExit("Invalid steps, batch size, or sequence length.")
@@ -146,8 +148,17 @@ def main():
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate, weight_decay=.1)
     args.output_dir.mkdir(parents=True, exist_ok=True)
     started, best, metrics = time.time(), math.inf, []
+    start_step = 1
+    if args.resume_checkpoint:
+        state = torch.load(args.resume_checkpoint, map_location=device, weights_only=False)
+        model.load_state_dict(state["model"])
+        optimizer.load_state_dict(state["optimizer"])
+        start_step = int(state["step"]) + 1
+        best = float(state.get("best_validation", best))
+        metrics = state.get("metrics", [])
+        print(f"Resuming from step {start_step - 1}")
 
-    for step in range(1, args.steps + 1):
+    for step in range(start_step, args.steps + 1):
         optimizer.zero_grad(set_to_none=True)
         total = 0.0
         for _ in range(args.grad_accumulation):
@@ -163,6 +174,10 @@ def main():
             metrics.append(score)
             best = min(best, score["validation"])
             print(f"step {step}/{args.steps} train={score['train']:.4f} val={score['validation']:.4f}")
+        if step % args.save_interval == 0 or step == args.steps:
+            checkpoint_path = args.output_dir / "latest-training.pt"
+            torch.save({"step": step, "model": model.state_dict(), "optimizer": optimizer.state_dict(), "best_validation": best, "metrics": metrics, "rng_state": torch.get_rng_state()}, checkpoint_path)
+            print(f"Training checkpoint saved: {checkpoint_path}")
 
     weights = args.output_dir / "nova-lite-1-30m.safetensors"
     save_file({k: v.detach().cpu().contiguous() for k, v in model.state_dict().items()}, str(weights))
