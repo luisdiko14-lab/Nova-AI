@@ -15,19 +15,18 @@ A multilingual AI web studio with model switching, chat, image generation, and a
 
 ## Local run
 
-Use Python 3.11+. Install requirements.txt, set HF_TOKEN to a Hugging Face user token with Inference permissions, then run:
+Use Python 3.11+. Install requirements.txt, then run the dashboard:
 uvicorn app.main:app --host 127.0.0.1 --port 8000
 
-Open http://127.0.0.1:8000. Without HF_TOKEN, the dashboard and model status work but hosted chat/image requests show a setup message. Never put the token in browser JavaScript.
+Open http://127.0.0.1:8000. The dashboard runs without an account. Hosted chat and image previews still need an inference provider; the training workflow below does not require an account or token.
 
 Optional settings are listed in .env.example. HF_PROVIDER and HF_IMAGE_PROVIDER default to auto. Hugging Face provider availability, quotas, and prices vary; check account/provider terms before using routes that may be billable.
 
 ## Cloudflare test
 
-1. Add HF_TOKEN under repository Settings → Secrets and variables → Actions (optional for dashboard-only testing).
-2. Open Actions → NOVA Cloud Test → Run workflow.
-3. Choose 5–240 minutes.
-4. Open the run Summary for the temporary HTTPS URL and generated access code.
+1. Open Actions → NOVA Cloud Test → Run workflow.
+2. Choose 5–240 minutes.
+3. Open the run Summary for the temporary HTTPS URL and generated access code. The dashboard itself does not require an inference token; hosted chat/image previews remain unavailable until a provider is configured.
 
 The workflow starts the web server and waits for health before starting cloudflared. Cancel the workflow to stop early. The URL and access code are visible to people who can view that Actions run. Anyone with both can use the test session; do not enter private data. The URL expires when the workflow stops. Quick Tunnels are for development, not permanent hosting.
 
@@ -43,8 +42,6 @@ This is a baseline trainer, not proof that a useful model has already been train
 Keep API keys in secrets/environment variables. Do not commit weights, private data, or license-incompatible datasets. Record dataset provenance, licensing, languages, and version. An adapter alone is not a standalone model; identify its base-model dependency.
 
 References:
-- https://huggingface.co/docs/huggingface_hub/guides/inference
-- https://huggingface.co/docs/inference-providers
 - https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/do-more-with-tunnels/trycloudflare/
 - https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct
 - https://huggingface.co/HuggingFaceTB/SmolLM3-3B
@@ -77,7 +74,7 @@ No private, scraped, or license-incompatible data. Record source, license, langu
 
 Lite uses a standard GitHub-hosted CPU runner. Thinking, Pro and Image require a CUDA GPU runner registered with these labels: `self-hosted`, `linux`, `x64`, `gpu`. GitHub-hosted standard runners do not provide a GPU. Connect an eligible free external GPU session as that runner before launching those three jobs; otherwise they remain queued. A suitable GPU and enough VRAM are still required (especially for Pro).
 
-Add `HF_TOKEN` as a repository Actions secret for model downloads where Hugging Face requires authentication. Check the selected base-model and dataset licenses before training or redistributing outputs.
+The training jobs do not use `HF_TOKEN` or any account secret. They download publicly accessible base-model files anonymously. If a model host makes a selected model private or gated, that job will stop with a clear download error; choose a public model instead. Check model and dataset licenses before training or redistributing outputs.
 
 ### Saving and resuming
 
