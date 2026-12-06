@@ -175,9 +175,9 @@ jobs:
           RESUME=""
           if compgen -G "artifacts/nova-thinking/checkpoint-*" > /dev/null; then RESUME="$(find artifacts/nova-thinking -maxdepth 1 -type d -name 'checkpoint-*' | sort -V | tail -n 1)"; fi
           if [[ -n "$RESUME" ]]; then
-            python training/train_hf_lora.py --model-id HuggingFaceTB/SmolLM2-360M-Instruct --data-dir training/thinking_data --output-dir artifacts/nova-thinking --max-steps "${{ inputs.thinking_steps || 3000 }}" --block-size 512 --batch-size 1 --gradient-accumulation 16 --save-steps 250 --lora-rank 32 --resume-from-checkpoint "$RESUME"
+            python training/train_hf_lora.py --model-id HuggingFaceTB/SmolLM2-360M-Instruct --data-dir training/thinking_data --output-dir artifacts/nova-thinking --max-steps "${{ inputs.thinking_steps || 3000 }}" --block-size 128 --batch-size 1 --gradient-accumulation 16 --save-steps 250 --lora-rank 32 --resume-from-checkpoint "$RESUME"
           else
-            python training/train_hf_lora.py --model-id HuggingFaceTB/SmolLM2-360M-Instruct --data-dir training/thinking_data --output-dir artifacts/nova-thinking --max-steps "${{ inputs.thinking_steps || 300 }}" --block-size 512 --batch-size 1 --gradient-accumulation 16 --save-steps 250 --lora-rank 32
+            python training/train_hf_lora.py --model-id HuggingFaceTB/SmolLM2-360M-Instruct --data-dir training/thinking_data --output-dir artifacts/nova-thinking --max-steps "${{ inputs.thinking_steps || 300 }}" --block-size 128 --batch-size 1 --gradient-accumulation 16 --save-steps 250 --lora-rank 32
           fi
       - name: Save Thinking adapter and checkpoints
         if: always()
@@ -248,9 +248,9 @@ jobs:
           RESUME=""
           if compgen -G "artifacts/nova-pro/checkpoint-*" > /dev/null; then RESUME="$(find artifacts/nova-pro -maxdepth 1 -type d -name 'checkpoint-*' | sort -V | tail -n 1)"; fi
           if [[ -n "$RESUME" ]]; then
-            python training/train_hf_lora.py --model-id Qwen/Qwen2.5-0.5B-Instruct --data-dir training/pro_data --output-dir artifacts/nova-pro --max-steps "${{ inputs.pro_steps || 6000 }}" --block-size 512 --batch-size 1 --gradient-accumulation 32 --save-steps 250 --lora-rank 32 --resume-from-checkpoint "$RESUME"
+            python training/train_hf_lora.py --model-id Qwen/Qwen2.5-0.5B-Instruct --data-dir training/pro_data --output-dir artifacts/nova-pro --max-steps "${{ inputs.pro_steps || 6000 }}" --block-size 128 --batch-size 1 --gradient-accumulation 32 --save-steps 250 --lora-rank 32 --resume-from-checkpoint "$RESUME"
           else
-            python training/train_hf_lora.py --model-id Qwen/Qwen2.5-0.5B-Instruct --data-dir training/pro_data --output-dir artifacts/nova-pro --max-steps "${{ inputs.pro_steps || 500 }}" --block-size 512 --batch-size 1 --gradient-accumulation 32 --save-steps 250 --lora-rank 32
+            python training/train_hf_lora.py --model-id Qwen/Qwen2.5-0.5B-Instruct --data-dir training/pro_data --output-dir artifacts/nova-pro --max-steps "${{ inputs.pro_steps || 500 }}" --block-size 128 --batch-size 1 --gradient-accumulation 32 --save-steps 250 --lora-rank 32
           fi
       - name: Save Pro adapter and checkpoints
         if: always()
