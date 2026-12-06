@@ -9,7 +9,7 @@ from pathlib import Path
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from safetensors.torch import save_file
+from safetensors.torch import save_model
 
 VOCAB = 259
 BOS, EOS, PAD = 256, 257, 258
@@ -182,7 +182,7 @@ def main():
             print(f"Training checkpoint saved: {checkpoint_path}")
 
     weights = args.output_dir / "nova-lite-1-30m.safetensors"
-    save_file({k: v.detach().cpu().contiguous() for k, v in model.state_dict().items()}, str(weights))
+    save_model(model, str(weights))
     config = {
         "model_name": "NOVA-Lite-1", "architecture": "decoder-only transformer",
         "initialization": "random", "target_parameters": 30_000_000, "actual_parameters": params,
