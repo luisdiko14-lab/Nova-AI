@@ -169,6 +169,7 @@ def main():
             total += loss.detach().item()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         optimizer.step()
+        print(f"Trained step {step}/{args.steps} | batch_loss={total / args.grad_accumulation:.4f}", flush=True)
         if step == 1 or step % args.eval_interval == 0 or step == args.steps:
             score = validate(model, train, val, args, device)
             score.update({"step": step, "batch_loss": total / args.grad_accumulation})
