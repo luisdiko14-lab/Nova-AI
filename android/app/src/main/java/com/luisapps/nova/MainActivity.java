@@ -2,7 +2,9 @@ package com.luisapps.nova;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.app.NotificationChannel;\nimport android.app.Notification;\nimport android.app.PendingIntent;
+import android.app.NotificationChannel;
+import android.app.Notification;
+import android.app.PendingIntent;
 import android.app.NotificationManager;
 import android.content.Context;
 import android.content.Intent;
@@ -67,7 +69,21 @@ public class MainActivity extends Activity {
         View v = new View(this); box.addView(v, new LinearLayout.LayoutParams(1, height));
     }
 
-    private void loadBundledModelPackage() {\n        try (InputStream in=getAssets().open("models/model-package.zip")) {\n            File dir=new File(getFilesDir(), "models");\n            if(!dir.exists() && !dir.mkdirs()) throw new IOException("Cannot create model directory");\n            File outFile=new File(dir,"bundled-model.zip");\n            try(OutputStream out=new FileOutputStream(outFile)){ byte[] b=new byte[1024*1024]; int n; while((n=in.read(b))!=-1) out.write(b,0,n); }\n            lastImport="Bundled model ZIP copied to app storage: "+outFile.getAbsolutePath();\n            if(modelText!=null) modelText.setText(lastImport);\n            addLog("Bundled model package detected.");\n            postNotice("nova_done","Model package ready","Bundled model ZIP copied into NOVA storage.",203);\n        } catch (java.io.FileNotFoundException ignored) { /* No optional model bundle was supplied to this APK build. */ }\n        catch(Exception e){ addLog("ERROR loading bundled model: "+e); postNotice("nova_errors","Bundled model failed",e.getMessage(),204); }\n    }\n\n    private void showDashboard() {
+    private void loadBundledModelPackage() {
+        try (InputStream in=getAssets().open("models/model-package.zip")) {
+            File dir=new File(getFilesDir(), "models");
+            if(!dir.exists() && !dir.mkdirs()) throw new IOException("Cannot create model directory");
+            File outFile=new File(dir,"bundled-model.zip");
+            try(OutputStream out=new FileOutputStream(outFile)){ byte[] b=new byte[1024*1024]; int n; while((n=in.read(b))!=-1) out.write(b,0,n); }
+            lastImport="Bundled model ZIP copied to app storage: "+outFile.getAbsolutePath();
+            if(modelText!=null) modelText.setText(lastImport);
+            addLog("Bundled model package detected.");
+            postNotice("nova_done","Model package ready","Bundled model ZIP copied into NOVA storage.",203);
+        } catch (java.io.FileNotFoundException ignored) { /* No optional model bundle was supplied to this APK build. */ }
+        catch(Exception e){ addLog("ERROR loading bundled model: "+e); postNotice("nova_errors","Bundled model failed",e.getMessage(),204); }
+    }
+
+    private void showDashboard() {
         root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(22, 26, 22, 20); root.setBackgroundColor(Color.rgb(7, 11, 22));
         ScrollView scroll = new ScrollView(this);
@@ -143,7 +159,16 @@ public class MainActivity extends Activity {
         android.util.Log.i("NOVA", line);
     }
 
-    private void postNotice(String channel, String title, String message, int id) {\n        NotificationManager nm=(NotificationManager)getSystemService(NOTIFICATION_SERVICE);\n        Intent launch=new Intent(this, MainActivity.class);\n        PendingIntent pi=PendingIntent.getActivity(this, id, launch, PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT>=23 ? PendingIntent.FLAG_IMMUTABLE : 0));\n        Notification.Builder b=Build.VERSION.SDK_INT>=26 ? new Notification.Builder(this, channel) : new Notification.Builder(this);\n        b.setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle(title).setContentText(message==null ? "NOVA event" : message).setStyle(new Notification.BigTextStyle().bigText(message)).setContentIntent(pi).setAutoCancel(true);\n        nm.notify(id,b.build());\n    }\n\n    private void createChannels() {
+    private void postNotice(String channel, String title, String message, int id) {
+        NotificationManager nm=(NotificationManager)getSystemService(NOTIFICATION_SERVICE);
+        Intent launch=new Intent(this, MainActivity.class);
+        PendingIntent pi=PendingIntent.getActivity(this, id, launch, PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT>=23 ? PendingIntent.FLAG_IMMUTABLE : 0));
+        Notification.Builder b=Build.VERSION.SDK_INT>=26 ? new Notification.Builder(this, channel) : new Notification.Builder(this);
+        b.setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle(title).setContentText(message==null ? "NOVA event" : message).setStyle(new Notification.BigTextStyle().bigText(message)).setContentIntent(pi).setAutoCancel(true);
+        nm.notify(id,b.build());
+    }
+
+    private void createChannels() {
         if (Build.VERSION.SDK_INT >= 26) {
             NotificationManager nm = getSystemService(NotificationManager.class);
             nm.createNotificationChannel(new NotificationChannel("nova_errors","Errors",NotificationManager.IMPORTANCE_HIGH));
@@ -202,7 +227,14 @@ public class MainActivity extends Activity {
     private void inspectZip(Uri uri) throws Exception {
         boolean gguf=false, safe=false, torch=false, onnx=false;
         int entries=0;
-        File modelDir = new File(getFilesDir(), "models");\n        if (!modelDir.exists() && !modelDir.mkdirs()) throw new IOException("Cannot create model directory");\n        File savedZip = new File(modelDir, "imported-model.zip");\n        try (InputStream source=getContentResolver().openInputStream(uri); OutputStream dest=new FileOutputStream(savedZip)) {\n            byte[] buffer=new byte[1024*1024]; int n; long total=0;\n            while ((n=source.read(buffer))!=-1) { total+=n; if(total>1500L*1024*1024) throw new IOException("ZIP exceeds 1.5 GB import limit"); dest.write(buffer,0,n); }\n        }\n        try (InputStream raw=new FileInputStream(savedZip); ZipInputStream zip=new ZipInputStream(new BufferedInputStream(raw))) {
+        File modelDir = new File(getFilesDir(), "models");
+        if (!modelDir.exists() && !modelDir.mkdirs()) throw new IOException("Cannot create model directory");
+        File savedZip = new File(modelDir, "imported-model.zip");
+        try (InputStream source=getContentResolver().openInputStream(uri); OutputStream dest=new FileOutputStream(savedZip)) {
+            byte[] buffer=new byte[1024*1024]; int n; long total=0;
+            while ((n=source.read(buffer))!=-1) { total+=n; if(total>1500L*1024*1024) throw new IOException("ZIP exceeds 1.5 GB import limit"); dest.write(buffer,0,n); }
+        }
+        try (InputStream raw=new FileInputStream(savedZip); ZipInputStream zip=new ZipInputStream(new BufferedInputStream(raw))) {
             ZipEntry entry;
             while ((entry=zip.getNextEntry()) != null) {
                 if (entry.isDirectory()) continue;
@@ -222,7 +254,8 @@ public class MainActivity extends Activity {
         if (types.length()==0) types.append("Unknown");
         lastImport="Saved locally · "+savedZip.getAbsolutePath()+" · "+entries+" files · "+types.toString().trim();
         modelText.setText(lastImport);
-        addLog("Model ZIP inspected: "+types.toString().trim());\n        postNotice("nova_debug", "Model package inspected", lastImport, 202);
+        addLog("Model ZIP inspected: "+types.toString().trim());
+        postNotice("nova_debug", "Model package inspected", lastImport, 202);
         String message=gguf ? "GGUF detected. Package recognized; local inference requires the NOVA native inference engine." :
             "Detected: "+types+". This format is identified, but not yet enabled for local inference.";
         new AlertDialog.Builder(this).setTitle("Model package inspected").setMessage(message).setPositiveButton("OK",null).show();
