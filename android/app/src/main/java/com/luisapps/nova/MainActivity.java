@@ -88,7 +88,7 @@ public class MainActivity extends Activity {
         root.addView(status, sp);
         connect.setOnClickListener(v -> {
             String url = urlInput.getText().toString().trim();
-            if (!url.startsWith("https://") && !url.startsWith("http://")) {
+            if (!url.startsWith("https://")) {
                 status.setText("Enter a complete https:// server URL.");
                 return;
             }
@@ -101,7 +101,7 @@ public class MainActivity extends Activity {
 
     private void openServer(String url) {
         Uri uri = Uri.parse(url);
-        if (!"https".equals(uri.getScheme()) && !"http".equals(uri.getScheme())) {
+        if (!"https".equals(uri.getScheme()) || uri.getHost() == null) {
             prefs.edit().remove("server_url").apply();
             showConnectScreen();
             return;
