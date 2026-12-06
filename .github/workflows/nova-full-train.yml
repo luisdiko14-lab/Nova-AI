@@ -263,7 +263,7 @@ jobs:
         id: image_data
         run: |
           set -euo pipefail
-          if [[ -s training/image_data/metadata.jsonl ]] && find training/image_data -type f \\( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.webp' \\) | grep -q .; then
+          if [[ -s training/image_data/metadata.jsonl ]] && find training/image_data -type f \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.webp' \) | grep -q .; then
             echo "available=true" >> "$GITHUB_OUTPUT"
             echo "Image dataset found; training will proceed."
           else
