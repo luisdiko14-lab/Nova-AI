@@ -79,3 +79,21 @@ The training jobs do not use `HF_TOKEN` or any account secret. They download pub
 ### Saving and resuming
 
 Each job saves periodic checkpoints and uploads its final weights/adapter, configuration and training state as a GitHub Actions artifact for 30 days, including when a job fails after producing files. To continue a previous run, enter that run's ID in `resume_run_id`; each job restores its own artifact. Cancelled jobs can only upload files if the runner reaches the always-run upload step. Download artifacts promptly; they expire after 30 days.
+
+## NOVA Android app (APK)
+
+The Android client is a lightweight native Android application that opens the NOVA web studio in a secure WebView. It keeps the existing FastAPI/web application as the backend, so model inference and image generation continue to run on the configured NOVA server rather than being bundled into the APK.
+
+### Build the APK
+
+1. Open **Actions → Build NOVA Android APK → Run workflow** (or let a push affecting `android/**` build it automatically).
+2. Optionally provide an HTTPS `server_url` to preconfigure the app. Leave it blank to enter the NOVA Cloud Test URL the first time the app opens.
+3. Download the **NOVA-AI-Android-APK** artifact from the completed run. It contains `NOVA-AI.apk` and its SHA-256 checksum.
+
+The package ID is `com.luisapps.nova`; minimum Android version is Android 6.0 (API 23). The app remembers the server URL on the device. Use an HTTPS NOVA server URL; temporary Cloudflare Quick Tunnel URLs expire when their workflow session ends.
+
+### Install and test in the Android 14 emulator
+
+Open **Actions → Launch Android 14 Browser Emulator → Run workflow** and paste a direct HTTPS download URL for `NOVA-AI.apk` into `apk_download_url`. The workflow reuses the Android 14 API 34 emulator, display, VNC and Cloudflare browser session, then downloads the APK, verifies it is a valid Android package, installs it using `adb install -r`, and launches its activity. Leave `apk_download_url` blank to use the emulator as before without installing an app.
+
+The emulator's existing RAM, CPU, resolution, graphics and session-duration options remain available. Its browser/VNC URL is still public to anyone who has it; do not enter private data.
