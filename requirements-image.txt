@@ -1,0 +1,8 @@
+torch>=2.3
+diffusers[torch]>=0.32
+transformers>=4.46
+accelerate>=1
+peft>=0.13
+datasets>=3
+bitsandbytes>=0.44
+safetensors>=0.4
