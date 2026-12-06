@@ -44,6 +44,9 @@ jobs:
         with:
           gradle-version: "8.9"
 
+      - name: Install Android compile SDK
+        run: sdkmanager --install "platforms;android-35" "build-tools;35.0.0"
+
       - name: Validate build inputs
         shell: bash
         env:
@@ -55,8 +58,8 @@ jobs:
           import sys
           from urllib.parse import urlparse
           u = urlparse(sys.argv[1])
-          if u.scheme not in ("https", "http") or not u.netloc:
-              raise SystemExit("server_url must be a complete HTTPS/HTTP URL")
+          if u.scheme != "https" or not u.netloc:
+              raise SystemExit("server_url must be a complete HTTPS URL")
           PY
           fi
           echo "APK will ask for the NOVA server URL at first launch if no URL was supplied."
