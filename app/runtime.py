@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 from threading import Lock
 
-import torch
 
 log = logging.getLogger("nova.runtime")
 _lock = Lock()
@@ -21,6 +20,7 @@ def _model_dir(name: str) -> Path | None:
 
 
 def _load_text(model_key: str):
+    import torch
     if model_key in _text_cache:
         return _text_cache[model_key]
     with _lock:
@@ -59,6 +59,9 @@ def _load_text(model_key: str):
 
 
 def trained_model_status(model_key: str) -> bool:
+    if model_key == "image":
+        folder = _model_dir("image")
+        return bool(folder and (folder / "pytorch_lora_weights.safetensors").is_file())
     try:
         return _load_text(model_key) is not None
     except Exception:
@@ -67,6 +70,7 @@ def trained_model_status(model_key: str) -> bool:
 
 
 def generate_text(model_key: str, messages: list[dict], max_new_tokens: int, temperature: float) -> str | None:
+    import torch
     loaded = _load_text(model_key)
     if loaded is None:
         return None
@@ -92,7 +96,7 @@ def generate_text(model_key: str, messages: list[dict], max_new_tokens: int, tem
                     generated.append(next_id)
                 ids.append(next_id)
         return bytes(generated).decode("utf-8", errors="replace").strip()
-    inputs = tokenizer(prompt, return_tensors="pt", truncation=True, max_length=tokenizer.model_max_length)
+    inputs = tokenizer(prompt, return_tensors="pt", truncation=True, max_length=min(int(tokenizer.model_max_length), 2048))
     device = next(model.parameters()).device
     inputs = {k: v.to(device) for k, v in inputs.items()}
     with torch.inference_mode():
@@ -105,6 +109,7 @@ def generate_text(model_key: str, messages: list[dict], max_new_tokens: int, tem
 
 
 def generate_trained_image(prompt: str):
+    import torch
     global _image_pipeline
     folder = _model_dir("image")
     if folder is None:
