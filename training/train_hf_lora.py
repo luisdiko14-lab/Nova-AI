@@ -56,8 +56,10 @@ def main():
         model = AutoModelForCausalLM.from_pretrained(a.model_id, torch_dtype=torch.float32)
         model.to(device)
     model.config.use_cache = False
-    model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=True)
+    model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=has_cuda)
     model = get_peft_model(model, LoraConfig(r=a.lora_rank, lora_alpha=a.lora_rank*2, lora_dropout=0.05, bias="none", task_type="CAUSAL_LM", target_modules=["q_proj","k_proj","v_proj","o_proj","gate_proj","up_proj","down_proj"]))
+    if has_cuda and hasattr(model, "enable_input_require_grads"):
+        model.enable_input_require_grads()
     model.print_trainable_parameters()
     raw = read_texts(a.data_dir)
     tokenized = tokenizer(raw, add_special_tokens=False, truncation=False)["input_ids"]
@@ -72,7 +74,7 @@ def main():
     split = max(1,int(len(samples)*0.98))
     train_ds = Dataset.from_list(samples[:split])
     eval_ds = Dataset.from_list(samples[split:] or samples[-1:])
-    args = TrainingArguments(output_dir=str(a.output_dir), max_steps=a.max_steps, per_device_train_batch_size=a.batch_size, per_device_eval_batch_size=1, gradient_accumulation_steps=a.gradient_accumulation, learning_rate=a.learning_rate, lr_scheduler_type="cosine", warmup_ratio=0.03, logging_steps=1, logging_first_step=True, save_strategy="steps", save_steps=a.save_steps, save_total_limit=3, eval_strategy="steps", eval_steps=a.save_steps, bf16=bf16, fp16=bool(has_cuda and not bf16), gradient_checkpointing=True, optim="paged_adamw_8bit" if has_cuda else "adamw_torch", report_to="none", remove_unused_columns=False, dataloader_pin_memory=has_cuda)
+    args = TrainingArguments(output_dir=str(a.output_dir), max_steps=a.max_steps, per_device_train_batch_size=a.batch_size, per_device_eval_batch_size=1, gradient_accumulation_steps=a.gradient_accumulation, learning_rate=a.learning_rate, lr_scheduler_type="cosine", warmup_ratio=0.03, logging_steps=1, logging_first_step=True, save_strategy="steps", save_steps=a.save_steps, save_total_limit=3, eval_strategy="steps", eval_steps=a.save_steps, bf16=bf16, fp16=bool(has_cuda and not bf16), gradient_checkpointing=has_cuda, gradient_checkpointing_kwargs={"use_reentrant": False}, optim="paged_adamw_8bit" if has_cuda else "adamw_torch", report_to="none", remove_unused_columns=False, dataloader_pin_memory=has_cuda)
     trainer = Trainer(model=model, args=args, train_dataset=train_ds, eval_dataset=eval_ds, data_collator=DataCollatorForLanguageModeling(tokenizer=tokenizer, mlm=False), callbacks=[StepProgressCallback()])
     print(f"Training {a.model_id}: {a.max_steps} steps; checkpoint interval {a.save_steps}.")
     trainer.train(resume_from_checkpoint=str(a.resume_from_checkpoint) if a.resume_from_checkpoint else None)
