@@ -12,6 +12,8 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from huggingface_hub import InferenceClient
+
+from app.runtime import generate_text, generate_trained_image, trained_model_status
 from pydantic import BaseModel, Field
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
@@ -23,26 +25,26 @@ TEXT_MODELS = {
         "id": "nova-lite-1", "name": "NOVA-Lite-1", "target": "30M",
         "preview_size": "135M",
         "preview_model": os.getenv("NOVA_LITE_PREVIEW_MODEL", "HuggingFaceTB/SmolLM2-135M-Instruct"),
-        "kind": "Compact",
+        "kind": "Compact", "runtime_key": "lite",
     },
     "nova-thinking-1": {
         "id": "nova-thinking-1", "name": "NOVA-Thinking-1", "target": "3B",
         "preview_size": "3B",
         "preview_model": os.getenv("NOVA_THINKING_PREVIEW_MODEL", "HuggingFaceTB/SmolLM3-3B"),
-        "kind": "Reasoning",
+        "kind": "Reasoning", "runtime_key": "thinking",
     },
     "nova-pro-1": {
         "id": "nova-pro-1", "name": "NOVA-Pro-1", "target": "7B class",
         "preview_size": "7.61B",
         "preview_model": os.getenv("NOVA_PRO_PREVIEW_MODEL", "Qwen/Qwen2.5-7B-Instruct"),
-        "kind": "General",
+        "kind": "General", "runtime_key": "pro",
     },
 }
 IMAGE_MODEL = {
     "id": "nova-image-1-lite-1b", "name": "NOVA-Image-1-Lite-1B", "target": "1B",
     "preview_size": "12B",
     "preview_model": os.getenv("NOVA_IMAGE_PREVIEW_MODEL", "black-forest-labs/FLUX.1-schnell"),
-    "kind": "Image",
+    "kind": "Image", "runtime_key": "image",
 }
 
 
@@ -81,9 +83,9 @@ def token_or_error() -> str:
 def describe(model: dict, configured: bool) -> dict:
     return {
         **model,
-        "training_status": "Not trained yet",
-        "inference_status": "Preview backend configured" if configured else "HF_TOKEN required",
-        "is_nova_checkpoint": False,
+        "training_status": "Trained ZIP loaded" if (model.get("runtime_key") and trained_model_status(model["runtime_key"])) else "No trained ZIP loaded",
+        "inference_status": "Local trained model" if (model.get("runtime_key") and trained_model_status(model["runtime_key"])) else ("Preview backend configured" if configured else "HF_TOKEN required"),
+        "is_nova_checkpoint": bool(model.get("runtime_key") and trained_model_status(model["runtime_key"])),
     }
 
 
@@ -111,7 +113,7 @@ async def models():
     return {
         "models": [describe(item, configured) for item in TEXT_MODELS.values()],
         "image_model": describe(IMAGE_MODEL, configured),
-        "notice": "These are hosted preview backends, not NOVA-trained weights.",
+        "notice": "A loaded trained ZIP is used locally. Otherwise, the configured hosted preview is used.",
     }
 
 
@@ -120,6 +122,9 @@ async def chat(body: ChatBody):
     model = TEXT_MODELS.get(body.model)
     if model is None:
         raise HTTPException(400, "Unknown NOVA text model.")
+    trained_answer = await asyncio.to_thread(generate_text, model["runtime_key"], [m.model_dump() for m in body.messages], body.max_new_tokens, body.temperature)
+    if trained_answer:
+        return {"model": body.model, "is_nova_checkpoint": True, "answer": trained_answer}
     token = token_or_error()
     messages = [{
         "role": "system",
@@ -161,6 +166,11 @@ async def chat(body: ChatBody):
 
 @app.post("/api/image", dependencies=[Depends(check_access)])
 async def image(body: ImageBody):
+    trained_image = await asyncio.to_thread(generate_trained_image, body.prompt)
+    if trained_image is not None:
+        output = io.BytesIO()
+        trained_image.save(output, format="PNG")
+        return Response(output.getvalue(), media_type="image/png", headers={"X-NOVA-Model": IMAGE_MODEL["id"], "X-NOVA-Trained": "true", "Cache-Control": "no-store"})
     token = token_or_error()
 
     def generate():
