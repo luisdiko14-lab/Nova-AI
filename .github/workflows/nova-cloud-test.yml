@@ -43,6 +43,7 @@ jobs:
       HF_PROVIDER: ${{ vars.HF_PROVIDER || 'auto' }}
       HF_IMAGE_PROVIDER: ${{ vars.HF_IMAGE_PROVIDER || 'auto' }}
       SESSION_MINUTES: ${{ inputs.session_minutes || 60 }}
+      LOG_LEVEL: DEBUG
       LITE_MODEL_ZIP_URL: ${{ inputs.lite_model_zip_url }}
       THINKING_MODEL_ZIP_URL: ${{ inputs.thinking_model_zip_url }}
       PRO_MODEL_ZIP_URL: ${{ inputs.pro_model_zip_url }}
@@ -173,7 +174,9 @@ jobs:
           summary = []
           for name, url in models.items():
               if not url:
-                  summary.append(f"- {name}: no ZIP supplied; preview fallback remains enabled")
+                  message = f"{name}: no trained ZIP supplied; preview fallback remains enabled"
+                  print("::warning title=NOVA checkpoint::" + message)
+                  summary.append("- WARNING: " + message)
                   continue
               target = (root / name).resolve()
               target.mkdir(parents=True, exist_ok=True)
@@ -219,6 +222,25 @@ jobs:
         with:
           path: trained-models
           key: nova-trained-models-${{ runner.os }}-${{ steps.model-cache-key.outputs.key }}
+      - name: Emit environment and checkpoint diagnostics
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          echo "## NOVA startup diagnostics" >> "$GITHUB_STEP_SUMMARY"
+          python --version 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          for package in torch safetensors transformers peft diffusers fastapi uvicorn; do
+            python -c "import importlib.metadata as m; print('$package:', m.version('$package'))" 2>&1 || echo "::warning title=Missing dependency::$package is not installed"
+          done
+          if [[ -d trained-models/lite ]]; then
+            echo "Lite checkpoint directory exists."
+            find trained-models/lite -maxdepth 3 -type f -printf '%p (%s bytes)\\n' | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning title=NOVA-Lite checkpoint missing::trained-models/lite does not exist; Lite will use hosted preview."
+          fi
+          if [[ -z "${HF_TOKEN:-}" ]]; then
+            echo "::warning title=Hosted fallback unavailable::HF_TOKEN is not configured."
+          fi
       - name: Generate temporary access code
         shell: bash
         run: |
@@ -293,6 +315,26 @@ jobs:
             echo "NOVA preview running: minute $minute/$SESSION_MINUTES"
           done
           echo "Requested preview session completed."
+      - name: Collect NOVA diagnostic bundle
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          mkdir -p diagnostic-bundle
+          cp nova-server.log cloudflared.log bootstrap-server.log diagnostic-bundle/ 2>/dev/null || true
+          cp cloudflared-attempt-*.log diagnostic-bundle/ 2>/dev/null || true
+          find trained-models -maxdepth 3 -type f -printf '%p (%s bytes)\\n' > diagnostic-bundle/trained-model-files.txt 2>/dev/null || true
+          python - <<'PY' > diagnostic-bundle/environment.txt
+          import importlib.metadata as m, os, platform, sys
+          print("Python:", sys.version)
+          print("Platform:", platform.platform())
+          for package in ("torch", "safetensors", "transformers", "peft", "diffusers", "fastapi", "uvicorn"):
+              try: print(package + ":", m.version(package))
+              except Exception as exc: print(package + ": MISSING (" + str(exc) + ")")
+          print("HF_TOKEN configured:", bool(os.getenv("HF_TOKEN")))
+          for key in ("NOVA_LITE_MODEL_DIR", "NOVA_THINKING_MODEL_DIR", "NOVA_PRO_MODEL_DIR", "NOVA_IMAGE_MODEL_DIR"):
+              print(key + " configured:", bool(os.getenv(key)))
+          PY
       - name: Upload server and tunnel logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -301,5 +343,8 @@ jobs:
           path: |
             nova-server.log
             cloudflared.log
+            bootstrap-server.log
+            cloudflared-attempt-*.log
+            diagnostic-bundle/
           if-no-files-found: ignore
           retention-days: 3
