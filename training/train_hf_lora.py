@@ -1,5 +1,5 @@
 from __future__ import annotations
-import argparse, json
+import argparse, json, os
 from pathlib import Path
 import torch
 from datasets import Dataset
@@ -41,6 +41,9 @@ def main():
     a = p.parse_args()
     a.output_dir.mkdir(parents=True, exist_ok=True)
     has_cuda = torch.cuda.is_available()
+    if not has_cuda:
+        # Keep CPU workers responsive and avoid excessive thread oversubscription.
+        torch.set_num_threads(max(1, int(os.environ.get("OMP_NUM_THREADS", "2"))))
     bf16 = has_cuda and torch.cuda.is_bf16_supported()
     dtype = (torch.bfloat16 if bf16 else torch.float16) if has_cuda else torch.float32
     device = "cuda" if has_cuda else "cpu"
@@ -62,19 +65,25 @@ def main():
         model.enable_input_require_grads()
     model.print_trainable_parameters()
     raw = read_texts(a.data_dir)
-    tokenized = tokenizer(raw, add_special_tokens=False, truncation=False)["input_ids"]
+    # Tokenize bounded text slices to avoid passing a multi-million-token corpus
+    # to the tokenizer in one call. Training still uses packed causal-LM blocks.
     stream = []
-    for ids in tokenized:
-        stream.extend(ids)
+    char_chunk_size = 8000
+    for text_index, text in enumerate(raw, start=1):
+        for offset in range(0, len(text), char_chunk_size):
+            piece = text[offset:offset + char_chunk_size]
+            ids = tokenizer(piece, add_special_tokens=False, truncation=False)["input_ids"]
+            stream.extend(ids)
         stream.append(tokenizer.eos_token_id)
+        print(f"Tokenized file {text_index}/{len(raw)}", flush=True)
     block = a.block_size
-    samples = [{"input_ids":stream[i:i+block]} for i in range(0,len(stream)-block,block)]
+    samples = [{"input_ids":stream[i:i+block]} for i in range(0,len(stream)-block+1,block)]
     if len(samples) < 2:
         raise SystemExit(f"Not enough tokens for block_size={block}; add more data or reduce block size.")
     split = max(1,int(len(samples)*0.98))
     train_ds = Dataset.from_list(samples[:split])
     eval_ds = Dataset.from_list(samples[split:] or samples[-1:])
-    args = TrainingArguments(output_dir=str(a.output_dir), max_steps=a.max_steps, per_device_train_batch_size=a.batch_size, per_device_eval_batch_size=1, gradient_accumulation_steps=a.gradient_accumulation, learning_rate=a.learning_rate, lr_scheduler_type="cosine", warmup_ratio=0.03, logging_steps=1, logging_first_step=True, save_strategy="steps", save_steps=a.save_steps, save_total_limit=3, eval_strategy="steps", eval_steps=a.save_steps, bf16=bf16, fp16=bool(has_cuda and not bf16), gradient_checkpointing=has_cuda, gradient_checkpointing_kwargs={"use_reentrant": False}, optim="paged_adamw_8bit" if has_cuda else "adamw_torch", report_to="none", remove_unused_columns=False, dataloader_pin_memory=has_cuda)
+    args = TrainingArguments(output_dir=str(a.output_dir), max_steps=a.max_steps, per_device_train_batch_size=a.batch_size, per_device_eval_batch_size=1, gradient_accumulation_steps=a.gradient_accumulation, learning_rate=a.learning_rate, lr_scheduler_type="cosine", warmup_ratio=0.01, logging_steps=1, logging_first_step=True, save_strategy="steps", save_steps=a.save_steps, save_total_limit=3, eval_strategy="steps", eval_steps=a.save_steps, bf16=bf16, fp16=bool(has_cuda and not bf16), gradient_checkpointing=has_cuda, gradient_checkpointing_kwargs={"use_reentrant": False}, optim="paged_adamw_8bit" if has_cuda else "adamw_torch", report_to="none", remove_unused_columns=False, dataloader_pin_memory=has_cuda)
     trainer = Trainer(model=model, args=args, train_dataset=train_ds, eval_dataset=eval_ds, data_collator=DataCollatorForLanguageModeling(tokenizer=tokenizer, mlm=False), callbacks=[StepProgressCallback()])
     print(f"Training {a.model_id}: {a.max_steps} steps; checkpoint interval {a.save_steps}.")
     trainer.train(resume_from_checkpoint=str(a.resume_from_checkpoint) if a.resume_from_checkpoint else None)
