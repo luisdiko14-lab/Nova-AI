@@ -1,12 +1,18 @@
 name: NOVA Full Model Training
 on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/nova-full-train.yml"
+      - "training/**"
+      - "requirements-training.txt"
   workflow_dispatch:
     inputs:
       lite_steps:
         description: "Lite training steps"
         type: number
         required: true
-        default: 100
+        default: 300
       thinking_steps:
         description: "Thinking training steps"
         type: number
@@ -51,19 +57,20 @@ jobs:
         with:
           python-version: "3.11"
       - run: python -m pip install --no-cache-dir numpy -r requirements-training.txt
-      - name: Download public no-login Lite training corpus
+      - name: Download public-domain Lite training corpus (no account or token)
         run: |
           set -euo pipefail
-          mkdir -p training/data "$RUNNER_TEMP/wikitext"
-          curl --fail --location --retry 4 --retry-all-errors --connect-timeout 20 --max-time 180 \
-            https://s3.amazonaws.com/research.metamind.io/wikitext/wikitext-2-raw-v1.zip \
-            -o "$RUNNER_TEMP/wikitext/wikitext-2-raw-v1.zip"
-          unzip -q "$RUNNER_TEMP/wikitext/wikitext-2-raw-v1.zip" -d "$RUNNER_TEMP/wikitext"
-          cp "$RUNNER_TEMP"/wikitext/wikitext-2-raw/wiki.train.raw training/data/wikitext-2-train.txt
-          test "$(wc -c < training/data/wikitext-2-train.txt)" -ge 2048
-          echo "Downloaded public WikiText-2 raw training text ($(wc -c < training/data/wikitext-2-train.txt) bytes)."
-          echo "Dataset: WikiText-2 raw, derived from Wikipedia. License: CC BY-SA / GFDL. Authors: Stephen Merity, Caiming Xiong, James Bradbury, Richard Socher (2016)." > training/data/DATASET_ATTRIBUTION.txt
-          echo "Source: https://blog.einstein.ai/the-wikitext-long-term-dependency-language-modeling-dataset/" >> training/data/DATASET_ATTRIBUTION.txt
+          mkdir -p training/data
+          curl --fail --location --retry 5 --retry-all-errors --connect-timeout 20 --max-time 180 \
+            https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt \
+            -o training/data/tiny-shakespeare.txt
+          test -s training/data/tiny-shakespeare.txt
+          test "$(wc -c < training/data/tiny-shakespeare.txt)" -ge 100000
+          if head -c 200 training/data/tiny-shakespeare.txt | grep -Eqi '<!doctype html|<html'; then
+            echo "::error::The training source returned HTML instead of text."; exit 1
+          fi
+          printf '%s\n' "Dataset: Tiny Shakespeare, public-domain Shakespeare text." "Source: https://github.com/karpathy/char-rnn/tree/master/data/tinyshakespeare" "Downloaded directly from public GitHub raw content; no account, token, or API key." > training/data/DATASET_ATTRIBUTION.txt
+          echo "Verified $(wc -c < training/data/tiny-shakespeare.txt) bytes of public-domain training text."
       - name: Restore Lite checkpoint
         if: inputs.resume_run_id != ''
         uses: actions/download-artifact@v4
@@ -76,7 +83,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -f artifacts/nova-lite/latest-training.pt ]]; then
-            python training/nova_lite/train.py --data-dir training/data --output-dir artifacts/nova-lite --steps "${{ inputs.lite_steps }}" --batch-size 2 --sequence-length 128 --resume-checkpoint artifacts/nova-lite/latest-training.pt
+            python training/nova_lite/train.py --data-dir training/data --output-dir artifacts/nova-lite --steps "${{ inputs.lite_steps || 300 }}" --batch-size 2 --sequence-length 128 --resume-checkpoint artifacts/nova-lite/latest-training.pt
           else
             python training/nova_lite/train.py --data-dir training/data --output-dir artifacts/nova-lite --steps "${{ inputs.lite_steps }}" --batch-size 2 --sequence-length 128
           fi
@@ -106,6 +113,31 @@ jobs:
         with:
           python-version: "3.11"
       - run: python -m pip install --no-cache-dir "torch>=2.3" "transformers>=4.53,<5" "datasets>=3" "accelerate>=1" "peft>=0.13" "bitsandbytes>=0.44" "safetensors>=0.4"
+      - name: Download public instruction dataset (no account or token)
+        run: |
+          set -euo pipefail
+          mkdir -p training/thinking_data
+          curl --fail --location --retry 5 --retry-all-errors --connect-timeout 20 --max-time 240 \
+            https://raw.githubusercontent.com/databrickslabs/dolly/master/data/databricks-dolly-15k.jsonl \
+            -o "$RUNNER_TEMP/dolly-15k.jsonl"
+          test "$(wc -c < "$RUNNER_TEMP/dolly-15k.jsonl")" -gt 1000000
+          python - "$RUNNER_TEMP/dolly-15k.jsonl" "training/thinking_data/dolly-instructions.txt" <<'PY'
+          import json, pathlib, sys
+          source, target = map(pathlib.Path, sys.argv[1:])
+          rows = []
+          for line in source.open(encoding="utf-8"):
+              item = json.loads(line)
+              instruction = item.get("instruction", "").strip()
+              context = item.get("context", "").strip()
+              response = item.get("response", "").strip()
+              if instruction and response:
+                  rows.append("### Instruction\n" + instruction + ("\n### Context\n" + context if context else "") + "\n### Response\n" + response)
+          if len(rows) < 1000:
+              raise SystemExit(f"Dataset validation failed: only {len(rows)} usable examples.")
+          target.write_text("\n\n".join(rows), encoding="utf-8")
+          print(f"Prepared {len(rows)} instruction-response examples ({target.stat().st_size:,} bytes).")
+          PY
+          echo "Dataset: Databricks Dolly 15k, CC BY-SA 3.0. Source: https://github.com/databrickslabs/dolly" > training/thinking_data/DATASET_ATTRIBUTION.md
       - name: Restore Thinking checkpoint
         if: inputs.resume_run_id != ''
         uses: actions/download-artifact@v4
@@ -120,7 +152,7 @@ jobs:
           RESUME=""
           if compgen -G "artifacts/nova-thinking/checkpoint-*" > /dev/null; then RESUME="$(find artifacts/nova-thinking -maxdepth 1 -type d -name 'checkpoint-*' | sort -V | tail -n 1)"; fi
           if [[ -n "$RESUME" ]]; then
-            python training/train_hf_lora.py --model-id HuggingFaceTB/SmolLM3-3B --data-dir training/thinking_data --output-dir artifacts/nova-thinking --max-steps "${{ inputs.thinking_steps }}" --block-size 1024 --batch-size 1 --gradient-accumulation 16 --save-steps 250 --lora-rank 32 --resume-from-checkpoint "$RESUME"
+            python training/train_hf_lora.py --model-id HuggingFaceTB/SmolLM3-3B --data-dir training/thinking_data --output-dir artifacts/nova-thinking --max-steps "${{ inputs.thinking_steps || 3000 }}" --block-size 1024 --batch-size 1 --gradient-accumulation 16 --save-steps 250 --lora-rank 32 --resume-from-checkpoint "$RESUME"
           else
             python training/train_hf_lora.py --model-id HuggingFaceTB/SmolLM3-3B --data-dir training/thinking_data --output-dir artifacts/nova-thinking --max-steps "${{ inputs.thinking_steps }}" --block-size 1024 --batch-size 1 --gradient-accumulation 16 --save-steps 250 --lora-rank 32
           fi
@@ -150,6 +182,31 @@ jobs:
         with:
           python-version: "3.11"
       - run: python -m pip install --no-cache-dir "torch>=2.3" "transformers>=4.53,<5" "datasets>=3" "accelerate>=1" "peft>=0.13" "bitsandbytes>=0.44" "safetensors>=0.4"
+      - name: Download public instruction dataset (no account or token)
+        run: |
+          set -euo pipefail
+          mkdir -p training/pro_data
+          curl --fail --location --retry 5 --retry-all-errors --connect-timeout 20 --max-time 240 \
+            https://raw.githubusercontent.com/databrickslabs/dolly/master/data/databricks-dolly-15k.jsonl \
+            -o "$RUNNER_TEMP/dolly-15k.jsonl"
+          test "$(wc -c < "$RUNNER_TEMP/dolly-15k.jsonl")" -gt 1000000
+          python - "$RUNNER_TEMP/dolly-15k.jsonl" "training/pro_data/dolly-instructions.txt" <<'PY'
+          import json, pathlib, sys
+          source, target = map(pathlib.Path, sys.argv[1:])
+          rows = []
+          for line in source.open(encoding="utf-8"):
+              item = json.loads(line)
+              instruction = item.get("instruction", "").strip()
+              context = item.get("context", "").strip()
+              response = item.get("response", "").strip()
+              if instruction and response:
+                  rows.append("### Instruction\n" + instruction + ("\n### Context\n" + context if context else "") + "\n### Response\n" + response)
+          if len(rows) < 1000:
+              raise SystemExit(f"Dataset validation failed: only {len(rows)} usable examples.")
+          target.write_text("\n\n".join(rows), encoding="utf-8")
+          print(f"Prepared {len(rows)} instruction-response examples ({target.stat().st_size:,} bytes).")
+          PY
+          echo "Dataset: Databricks Dolly 15k, CC BY-SA 3.0. Source: https://github.com/databrickslabs/dolly" > training/pro_data/DATASET_ATTRIBUTION.md
       - name: Restore Pro checkpoint
         if: inputs.resume_run_id != ''
         uses: actions/download-artifact@v4
@@ -164,7 +221,7 @@ jobs:
           RESUME=""
           if compgen -G "artifacts/nova-pro/checkpoint-*" > /dev/null; then RESUME="$(find artifacts/nova-pro -maxdepth 1 -type d -name 'checkpoint-*' | sort -V | tail -n 1)"; fi
           if [[ -n "$RESUME" ]]; then
-            python training/train_hf_lora.py --model-id Qwen/Qwen2.5-7B-Instruct --data-dir training/pro_data --output-dir artifacts/nova-pro --max-steps "${{ inputs.pro_steps }}" --block-size 1024 --batch-size 1 --gradient-accumulation 32 --save-steps 250 --lora-rank 32 --resume-from-checkpoint "$RESUME"
+            python training/train_hf_lora.py --model-id Qwen/Qwen2.5-7B-Instruct --data-dir training/pro_data --output-dir artifacts/nova-pro --max-steps "${{ inputs.pro_steps || 6000 }}" --block-size 1024 --batch-size 1 --gradient-accumulation 32 --save-steps 250 --lora-rank 32 --resume-from-checkpoint "$RESUME"
           else
             python training/train_hf_lora.py --model-id Qwen/Qwen2.5-7B-Instruct --data-dir training/pro_data --output-dir artifacts/nova-pro --max-steps "${{ inputs.pro_steps }}" --block-size 1024 --batch-size 1 --gradient-accumulation 32 --save-steps 250 --lora-rank 32
           fi
@@ -202,14 +259,24 @@ jobs:
           path: artifacts/nova-image
           github-token: ${{ secrets.GITHUB_TOKEN }}
           run-id: ${{ inputs.resume_run_id }}
-      - name: Validate image dataset
-        run: test -s training/image_data/metadata.jsonl || { echo "::error::Add licensed images and metadata.jsonl under training/image_data."; exit 1; }
+      - name: Check optional image dataset
+        id: image_data
+        run: |
+          set -euo pipefail
+          if [[ -s training/image_data/metadata.jsonl ]] && find training/image_data -type f \\( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.webp' \\) | grep -q .; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+            echo "Image dataset found; training will proceed."
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::No licensed image dataset found. Image training is skipped safely; add images plus metadata.jsonl to enable it."
+          fi
       - name: Train Image LoRA
+        if: steps.image_data.outputs.available == 'true'
         run: |
           set -euo pipefail
           git clone --depth 1 --branch v0.32.2 https://github.com/huggingface/diffusers.git "$RUNNER_TEMP/diffusers"
           IMAGE_SCRIPT="$RUNNER_TEMP/diffusers/examples/text_to_image/train_text_to_image_lora.py"
-          IMAGE_ARGS=(--pretrained_model_name_or_path runwayml/stable-diffusion-v1-5 --train_data_dir training/image_data --image_column image --caption_column text --resolution 512 --train_batch_size 1 --gradient_accumulation_steps 4 --gradient_checkpointing --learning_rate 1e-4 --lr_scheduler constant --lr_warmup_steps 0 --max_train_steps "${{ inputs.image_steps }}" --checkpointing_steps 250 --rank 16 --output_dir artifacts/nova-image --report_to none --mixed_precision fp16)
+          IMAGE_ARGS=(--pretrained_model_name_or_path runwayml/stable-diffusion-v1-5 --train_data_dir training/image_data --image_column image --caption_column text --resolution 512 --train_batch_size 1 --gradient_accumulation_steps 4 --gradient_checkpointing --learning_rate 1e-4 --lr_scheduler constant --lr_warmup_steps 0 --max_train_steps "${{ inputs.image_steps || 2000 }}" --checkpointing_steps 250 --rank 16 --output_dir artifacts/nova-image --report_to none --mixed_precision fp16)
           IMAGE_RESUME=""
           if compgen -G "artifacts/nova-image/checkpoint-*" > /dev/null; then IMAGE_RESUME="$(find artifacts/nova-image -maxdepth 1 -type d -name 'checkpoint-*' | sort -V | tail -n 1)"; fi
           if [[ -n "$IMAGE_RESUME" ]]; then accelerate launch "$IMAGE_SCRIPT" "${IMAGE_ARGS[@]}" --resume_from_checkpoint "$IMAGE_RESUME"; else accelerate launch "$IMAGE_SCRIPT" "${IMAGE_ARGS[@]}"; fi
