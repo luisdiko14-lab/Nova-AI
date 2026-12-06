@@ -50,7 +50,16 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: python -m pip install --no-cache-dir -r requirements-training.txt
+      - run: python -m pip install --no-cache-dir numpy -r requirements-training.txt
+      - name: Download public no-login Lite training corpus
+        run: |
+          set -euo pipefail
+          mkdir -p training/data
+          curl --fail --location --retry 4 --retry-all-errors --connect-timeout 20 --max-time 180 \
+            https://raw.githubusercontent.com/salesforce/wikitext/master/wikitext-2/wiki.train.tokens \
+            -o training/data/wikitext-2-train.txt
+          test "$(wc -c < training/data/wikitext-2-train.txt)" -ge 2048
+          echo "Downloaded public WikiText-2 training text ($(wc -c < training/data/wikitext-2-train.txt) bytes)."
       - name: Restore Lite checkpoint
         if: inputs.resume_run_id != ''
         uses: actions/download-artifact@v4
