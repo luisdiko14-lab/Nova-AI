@@ -35,7 +35,7 @@ permissions:
 
 jobs:
   cloud-test:
-    name: Start web app, then Cloudflare tunnel
+    name: Start early Cloudflare tunnel, then NOVA web app
     runs-on: ubuntu-latest
     timeout-minutes: 250
     env:
@@ -81,10 +81,10 @@ jobs:
           set -euo pipefail
           # Keep the tunnel attached to a local bootstrap server while model files and
           # Python dependencies are prepared. The same port is handed to NOVA later.
-          mkdir -p "$RUNNER_TEMP/nova-bootstrap"\n          printf 'NOVA is starting. Please refresh in a moment.\\n' > "$RUNNER_TEMP/nova-bootstrap/index.html"\n          cd "$RUNNER_TEMP/nova-bootstrap"\n          nohup python -m http.server 8000 --bind 127.0.0.1 > "$GITHUB_WORKSPACE/bootstrap-server.log" 2>&1 &
-          echo $! > bootstrap-server.pid
-          for attempt in $(seq 1 20); do
-            if curl --silent --fail http://127.0.0.1:8000/ >/dev/null; then break; fi
+          mkdir -p "$RUNNER_TEMP/nova-bootstrap"
+          printf 'NOVA is starting. Please refresh in a moment.\n' > "$RUNNER_TEMP/nova-bootstrap/index.html"
+          cd "$RUNNER_TEMP/nova-bootstrap"
+          nohup python -m http.server 8000 --bind 127.0.0.1 > "$GITHUB_WORKSPACE/bootstrap-server.log" 2>&1 &
             sleep 1
           done
           TUNNEL_URL=""
@@ -95,7 +95,7 @@ jobs:
             TUNNEL_PID=$!
             echo "$TUNNEL_PID" > cloudflared.pid
             for check in $(seq 1 20); do
-              TUNNEL_URL="$(grep -Eo 'https://[a-zA-Z0-9-]+\\.trycloudflare\\.com' "$ATTEMPT_LOG" | head -n 1 || true)"
+              TUNNEL_URL="$(grep -Eo 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' "$ATTEMPT_LOG" | head -n 1 || true)"
               if [[ -n "$TUNNEL_URL" ]]; then break; fi
               if ! kill -0 "$TUNNEL_PID" 2>/dev/null; then break; fi
               sleep 1
